@@ -560,6 +560,16 @@ class BaitStore:
             )
             connection.commit()
 
+    def revealed_open(self, now: datetime) -> list[dict[str, Any]]:
+        """Revealed games that haven't tipped and were never baited."""
+        with self.store.connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM bait_new_games WHERE revealed_at IS NOT NULL "
+                "AND commence_time>? AND event_id NOT IN (SELECT event_id FROM baits)",
+                (timestamp(now),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def revealed_ids(self, event_ids: Iterable[str]) -> set[str]:
         ids = list(event_ids)
         if not ids:

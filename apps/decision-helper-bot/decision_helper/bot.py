@@ -53,6 +53,17 @@ from .bait import (
     side_buttons,
     side_quote,
 )
+from .guesses import (
+    LAST_CHANCE,
+    GuessStore,
+    format_answer,
+    format_guess_stats,
+    format_last_chance,
+    format_question,
+    question_keyboard,
+    reference_side,
+    spread_for,
+)
 from .books import (
     parse_betonline,
     SCHEDULE_EVERY,
@@ -629,6 +640,8 @@ class DecisionBot:
         self._bait_checks = asyncio.Lock()
         self.odds = odds
         self.books = BookStore(store)
+        self.guesses = GuessStore(store)
+        self._guesses_backfilled = False
         self._books_scheduled_at: datetime | None = None
         self._new_bait_at: datetime | None = None
         self._betonline: tuple[datetime, list[MarketEvent]] | None = None
@@ -661,6 +674,7 @@ class DecisionBot:
         self.store.initialize()
         self.baits.initialize()
         self.books.initialize()
+        self.guesses.initialize()
         self.config.audio_dir.mkdir(parents=True, exist_ok=True)
         identity = await application.bot.get_me()
         if identity.username != self.config.expected_username:
@@ -1495,17 +1509,18 @@ class DecisionBot:
             )
         )
 
-    async def _notify(self, text: str, reply_markup: Any = None) -> None:
+    async def _notify(self, text: str, reply_markup: Any = None) -> Any:
         """Send an unprompted bait message at most once. Callers record it
         as sent first: Telegram can deliver a message and still time out
         the reply (2026-11-17: one alert arrived six times), so a failed
         send is logged, never retried."""
         try:
-            await self._bot.send_message(
+            return await self._bot.send_message(
                 self.config.allowed_user_id, text, reply_markup=reply_markup
             )
         except TelegramError as error:
             log.warning("Bait message may not have been delivered: %s", error)
+            return None
 
     def _quiet(self, now: datetime) -> bool:
         return self.quiet_hours and in_quiet_hours(now)
@@ -1620,6 +1635,7 @@ class DecisionBot:
         await query.answer()
         for event in targets:
             self.baits.mark_revealed(event, now)
+            self._watch_line(event, now)
         text, keyboard = self._board(events)
         try:
             await query.edit_message_text(text, reply_markup=keyboard)
@@ -1874,6 +1890,7 @@ class DecisionBot:
             [
                 format_bait_stats(baits, EASTERN, self.pickers),
                 *format_book_stats(self.books.all(), baits),
+                *format_guess_stats(self.guesses.all()),
             ]
         )
         await update.message.reply_text(text[:TELEGRAM_LIMIT])
@@ -1907,6 +1924,136 @@ class DecisionBot:
                 await self.announce_new_bait()
             except Exception:
                 log.exception("New bait announcement failed")
+            try:
+                await self.check_line_guesses()
+            except Exception:
+                log.exception("Spread change guesses failed")
+
+    def _watch_line(self, event: MarketEvent, now: datetime, seen_at: datetime | None = None) -> None:
+        """Watch a revealed, unbaited game's spread from the number seen."""
+        side = reference_side(event)
+        if side is None or self.baits.game_history(event.id):
+            return
+        self.guesses.watch(event, side[0], side[1], seen_at or now, now)
+
+    async def _backfill_line_watches(self, events: dict[str, MarketEvent], now: datetime) -> None:
+        """Games revealed before this feature: the number seen is Bovada's
+        line at the reveal, from the line snapshots."""
+        watched = self.guesses.watched()
+        for row in self.baits.revealed_open(now):
+            event = events.get(row["event_id"])
+            if event is None or event.id in watched:
+                continue
+            revealed_at = parse_timestamp(row["revealed_at"])
+            try:
+                then = await self.lines.fetch("nba", as_of=revealed_at)
+            except Exception as error:
+                log.warning("Line snapshot read failed: %s", error)
+                return
+            line = match_event(
+                then,
+                event_id="",
+                away_team=event.away_team,
+                home_team=event.home_team,
+                commence_time=event.commence_time,
+            )
+            if line is not None:
+                self._watch_line(with_lines(event, line), now, seen_at=revealed_at)
+
+    async def check_line_guesses(self) -> None:
+        """Revealed games you didn't bait: when the spread moves from the
+        last number you saw, ask which way before showing it; 30 minutes
+        before tip, a last chance to bait games you guessed on."""
+        now = utc_now()
+        due = self.guesses.due(now)
+        if not due and self._guesses_backfilled:
+            return
+        events = {event.id: event for event in await self.bait_events()}
+        if not self._guesses_backfilled:
+            await self._backfill_line_watches(events, now)
+            self._guesses_backfilled = True
+            due = self.guesses.due(now)
+        for watch in due:
+            event_id = watch["event_id"]
+            event = events.get(event_id)
+            if self.baits.game_history(event_id) or (
+                event is not None and parse_timestamp(event.commence_time) <= now
+            ):
+                self.guesses.stop(event_id)  # baited (bait alerts take over) or tipped
+                continue
+            if event is None:
+                self.guesses.reschedule(event_id, now)
+                continue
+            if now >= parse_timestamp(event.commence_time) - LAST_CHANCE:
+                answered = self.guesses.answered(event_id)
+                self.guesses.mark_last_chance(event_id, now)
+                if answered and has_line(event) and not self._quiet(now):
+                    await self._notify(
+                        format_last_chance(watch, answered, event, EASTERN),
+                        InlineKeyboardMarkup([side_buttons(event, "baitre")]),
+                    )
+                continue
+            current = spread_for(event, watch["team"])
+            if self._quiet(now) or current is None or current == watch["seen_line"]:
+                self.guesses.reschedule(event_id, now)
+                continue
+            row, replaced = self.guesses.open_guess(watch, current, now)
+            self.guesses.reschedule(event_id, now)
+            for old in replaced:
+                if old["telegram_message_id"]:
+                    try:
+                        await self._bot.edit_message_text(
+                            "🔮 That line moved again; answer the newer question below.",
+                            chat_id=self.config.allowed_user_id,
+                            message_id=old["telegram_message_id"],
+                        )
+                    except TelegramError as error:
+                        log.info("Old guess not edited: %s", error)
+            message = await self._notify(format_question(row, EASTERN), question_keyboard(row))
+            if message is not None:
+                self.guesses.link_message(row["id"], message.message_id)
+
+    async def guess_answer(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        """🔼/🔽 on a spread-change question: grade it, show the move, and
+        offer the sides at the current number."""
+        del context
+        query = update.callback_query
+        _, guess_id, code = str(query.data).split(":", 2)
+        now = utc_now()
+        row = self.guesses.answer(guess_id, "toward" if code == "t" else "away", now)
+        if row is None:
+            existing = self.guesses.get(guess_id)
+            await query.answer(
+                "Already answered."
+                if existing is not None and existing["status"] == "answered"
+                else "The line moved again; answer the newer 🔮 question.",
+                show_alert=True,
+            )
+            return
+        await query.answer()
+        try:
+            event = await self._bait_event(row["event_id"])
+        except Exception as error:
+            log.warning("Bait lines failed: %s", error)
+            event = None
+        now_line = spread_for(event, row["team"]) if event is not None else None
+        self.guesses.saw(row["event_id"], row["new_line"] if now_line is None else now_line, now)
+        text = format_answer(row, now_line)
+        markup = None
+        if (
+            event is not None
+            and parse_timestamp(event.commence_time) > now
+            and has_line(event)
+            and not self.baits.game_history(event.id)
+        ):
+            text += "\nTake the bait?"
+            markup = InlineKeyboardMarkup([side_buttons(event, "baitre")])
+        try:
+            await query.edit_message_text(text, reply_markup=markup)
+        except BadRequest as error:
+            log.info("Guess message not edited: %s", error)
 
     async def announce_new_bait(self) -> None:
         """One message listing NBA games that just got their first line
@@ -1979,6 +2126,7 @@ class DecisionBot:
             return
         await query.answer()
         self.baits.mark_revealed(target, now)
+        self._watch_line(target, now)
         # The message's games, in order, from its buttons.
         shown: list[MarketEvent] = []
         revealed = {target.id}
@@ -2343,6 +2491,7 @@ class DecisionBot:
             (r"^baitundo:", self.bait_undo),
             (r"^baitshow:", self.bait_show),
             (r"^baitshowb:", self.bait_board_show),
+            (r"^guess:", self.guess_answer),
         ):
             application.add_handler(
                 CallbackQueryHandler(self.authorized(handler), pattern=pattern)

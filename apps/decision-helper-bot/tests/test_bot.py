@@ -136,6 +136,7 @@ def make_bot(tmp_path: Path, events, finals=()) -> DecisionBot:
         espn=FakeEspn(list(finals)),
     )
     bot.quiet_hours = False  # real-clock quiet hours are tested on their own
+    bot.guesses.initialize()
     return bot
 
 
