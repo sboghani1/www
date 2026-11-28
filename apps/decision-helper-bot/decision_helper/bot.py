@@ -60,6 +60,7 @@ from .guesses import (
     format_guess_stats,
     format_last_chance,
     format_question,
+    misclick_button,
     question_keyboard,
     reference_side,
     spread_for,
@@ -2040,8 +2041,14 @@ class DecisionBot:
             event = None
         now_line = spread_for(event, row["team"]) if event is not None else None
         self.guesses.saw(row["event_id"], row["new_line"] if now_line is None else now_line, now)
+        await self._show_guess_result(query, row, event, now_line, now)
+
+    async def _show_guess_result(
+        self, query: Any, row: dict[str, Any], event: MarketEvent | None,
+        now_line: float | None, now: datetime,
+    ) -> None:
         text = format_answer(row, now_line)
-        markup = None
+        rows = []
         if (
             event is not None
             and parse_timestamp(event.commence_time) > now
@@ -2049,11 +2056,38 @@ class DecisionBot:
             and not self.baits.game_history(event.id)
         ):
             text += "\nTake the bait?"
-            markup = InlineKeyboardMarkup([side_buttons(event, "baitre")])
+            rows.append(side_buttons(event, "baitre"))
+        if (fix := misclick_button(row, now)) is not None:
+            rows.append([fix])
         try:
-            await query.edit_message_text(text, reply_markup=markup)
+            await query.edit_message_text(
+                text, reply_markup=InlineKeyboardMarkup(rows) if rows else None
+            )
         except BadRequest as error:
             log.info("Guess message not edited: %s", error)
+
+    async def guess_fix(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        """↩️ Misclick on an answered 🔮 question: switch the answer once."""
+        del context
+        query = update.callback_query
+        _, guess_id = str(query.data).split(":", 1)
+        now = utc_now()
+        row = self.guesses.switch(guess_id, now)
+        if row is None:
+            await query.answer(
+                "An answer can be switched once, within 30 minutes.", show_alert=True
+            )
+            return
+        await query.answer()
+        try:
+            event = await self._bait_event(row["event_id"])
+        except Exception as error:
+            log.warning("Bait lines failed: %s", error)
+            event = None
+        now_line = spread_for(event, row["team"]) if event is not None else None
+        await self._show_guess_result(query, row, event, now_line, now)
 
     async def announce_new_bait(self) -> None:
         """One message listing NBA games that just got their first line
@@ -2492,6 +2526,7 @@ class DecisionBot:
             (r"^baitshow:", self.bait_show),
             (r"^baitshowb:", self.bait_board_show),
             (r"^guess:", self.guess_answer),
+            (r"^guessfix:", self.guess_fix),
         ):
             application.add_handler(
                 CallbackQueryHandler(self.authorized(handler), pattern=pattern)

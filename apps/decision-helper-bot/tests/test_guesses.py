@@ -75,10 +75,19 @@ def test_unbaited_reveal_asks_which_way_the_line_moved_then_offers_a_last_chance
     query = tap(bot, bot.guess_answer, newer["🔼 Toward Celtics"], chat)
     text = query.edit_message_text.await_args.args[0]
     assert "you guessed toward Celtics, ❌ wrong. Celtics -5.5 → -4.5 (toward Lakers)." in text
-    assert buttons(query.edit_message_text.await_args.kwargs["reply_markup"]) == {
-        "Celtics -4.5": "baitre:a:-4.5:nba-a", "Lakers +4.5": "baitre:h:4.5:nba-a"}
+    answered = buttons(query.edit_message_text.await_args.kwargs["reply_markup"])
+    assert answered["Celtics -4.5"] == "baitre:a:-4.5:nba-a" and answered["Lakers +4.5"] == "baitre:h:4.5:nba-a"
     query = tap(bot, bot.guess_answer, newer["🔽 Toward Lakers"], chat)
     assert query.answer.await_args.args[0] == "Already answered."
+
+    # A misclick can be switched once; it's flagged in the record.
+    fix = answered["↩️ Misclick: I meant toward Lakers"]
+    query = tap(bot, bot.guess_fix, fix, chat)
+    text = query.edit_message_text.await_args.args[0]
+    assert "you guessed toward Lakers, ✅ right. Celtics -5.5 → -4.5 (toward Lakers). (switched: misclick)" in text
+    assert not any(label.startswith("↩️") for label in buttons(query.edit_message_text.await_args.kwargs["reply_markup"]))
+    query = tap(bot, bot.guess_fix, fix, chat)
+    assert "once, within 30 minutes" in query.answer.await_args.args[0]
 
     # No move since the answer: no new question.
     count = sent.send_message.await_count
@@ -92,14 +101,15 @@ def test_unbaited_reveal_asks_which_way_the_line_moved_then_offers_a_last_chance
     asyncio.run(bot.check_line_guesses())
     last = sent.send_message.await_args
     assert last.args[1].startswith("⏳ Last chance: Boston Celtics @ Los Angeles Lakers tips at")
-    assert "You first saw Celtics -5.5; now Celtics -4.5. Your change guesses here: 0 of 1 right." in last.args[1]
+    assert "You first saw Celtics -5.5; now Celtics -4.5. Your change guesses here: 1 of 1 right." in last.args[1]
     assert buttons(last.kwargs["reply_markup"]) == {"Celtics -4.5": "baitre:a:-4.5:nba-a", "Lakers +4.5": "baitre:h:4.5:nba-a"}
     force_due(bot)
     asyncio.run(bot.check_line_guesses())
     assert sent.send_message.await_args is last  # once
 
     stats = "\n".join(format_guess_stats(bot.guesses.all()))
-    assert "• all: 0-1 (0% right)" in stats and "• when the line moved toward the underdog: 0-1" in stats
+    assert "• all: 1-0 (100% right), 1 switched as misclicks" in stats
+    assert "• when the line moved toward the underdog: 1-0" in stats
 
 
 def test_baiting_a_watched_game_stops_the_questions(tmp_path: Path) -> None:

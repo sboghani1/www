@@ -242,7 +242,9 @@ receptionist's Opus agent, not with API billing:
    with both numbers (`spread_guesses`). It keeps asking while the line keeps
    moving (checks every 3 hours, hourly in the last 4); a newer move replaces
    an unanswered question. After an answer Bell shows the new number and both
-   sides. Thirty minutes before tip, games with an answered guess get one ⏳
+   sides, plus **↩️ Misclick**, which switches the answer once within 30
+   minutes; switched answers are flagged (`misclick`) and counted in
+   `/baitstats`. Thirty minutes before tip, games with an answered guess get one ⏳
    last chance to take the bait at the current number. Baiting a game stops
    its questions; games revealed before this existed start from Bovada's line
    at the reveal. `/baitstats` adds the guess record.

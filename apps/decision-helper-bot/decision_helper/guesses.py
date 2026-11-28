@@ -23,6 +23,7 @@ from .store import DecisionStore
 
 
 LAST_CHANCE = timedelta(minutes=30)
+MISCLICK_WINDOW = timedelta(minutes=30)  # an answer can be switched once in this time
 # Before the last chance: every 3 hours until 4 hours out, then hourly.
 GUESS_OFFSETS = (LAST_CHANCE, *(timedelta(hours=h) for h in range(1, 5)))
 EARLY_EVERY = timedelta(hours=3)
@@ -116,6 +117,17 @@ class GuessStore:
                     ON spread_guesses(event_id, status);
                 """
             )
+            columns = {
+                row["name"]
+                for row in connection.execute("PRAGMA table_info(spread_guesses)")
+            }
+            if "misclick" not in columns:
+                # 1: the answer was switched as a misclick after the result
+                # was shown (kept visible in stats).
+                connection.execute(
+                    "ALTER TABLE spread_guesses ADD COLUMN misclick INTEGER "
+                    "NOT NULL DEFAULT 0"
+                )
             connection.commit()
 
     def watch(
@@ -264,6 +276,34 @@ class GuessStore:
             connection.commit()
         return dict(updated)
 
+    def switch(self, guess_id: str, now: datetime) -> dict[str, Any] | None:
+        """A misclick: the answer becomes the other direction, once, within
+        ``MISCLICK_WINDOW`` of answering; None if not allowed."""
+        with self.store.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT * FROM spread_guesses WHERE id=? AND status='answered' "
+                "AND misclick=0",
+                (guess_id,),
+            ).fetchone()
+            if row is None or now - parse_timestamp(row["answered_at"]) > MISCLICK_WINDOW:
+                connection.commit()
+                return None
+            guess = "away" if row["guess"] == "toward" else "toward"
+            connection.execute(
+                "UPDATE spread_guesses SET guess=?, correct=?, misclick=1 WHERE id=?",
+                (
+                    guess,
+                    int(guess == moved_toward(row["prev_line"], row["new_line"])),
+                    guess_id,
+                ),
+            )
+            updated = connection.execute(
+                "SELECT * FROM spread_guesses WHERE id=?", (guess_id,)
+            ).fetchone()
+            connection.commit()
+        return dict(updated)
+
     def answered(self, event_id: str) -> list[dict[str, Any]]:
         with self.store.connect() as connection:
             rows = connection.execute(
@@ -339,9 +379,21 @@ def format_answer(row: dict[str, Any], now_line: float | None) -> str:
         f"{_number(row['team'], row['prev_line'])} → {_line(row['new_line'])} "
         f"(toward {_short(moved)})."
     )
+    if row.get("misclick"):
+        text += " (switched: misclick)"
     if now_line is not None and now_line != row["new_line"]:
         text += f" Now {_number(row['team'], now_line)}."
     return text
+
+
+def misclick_button(row: dict[str, Any], now: datetime) -> InlineKeyboardButton | None:
+    if row.get("misclick") or now - parse_timestamp(row["answered_at"]) > MISCLICK_WINDOW:
+        return None
+    other = other_team(row) if row["guess"] == "toward" else row["team"]
+    return InlineKeyboardButton(
+        f"↩️ Misclick: I meant toward {_short(other)}",
+        callback_data=f"guessfix:{row['id']}",
+    )
 
 
 def format_last_chance(
@@ -375,10 +427,12 @@ def format_guess_stats(rows: list[dict[str, Any]]) -> list[str]:
         )
         by_kind.setdefault(kind, Counter())[row["correct"]] += 1
     total = results[1] + results[0]
+    switched = sum(row.get("misclick", 0) for row in rows)
     lines = [
         "",
         "🔮 Spread change guesses",
-        f"• all: {results[1]}-{results[0]} ({results[1] / total:.0%} right)",
+        f"• all: {results[1]}-{results[0]} ({results[1] / total:.0%} right)"
+        + (f", {switched} switched as misclicks" if switched else ""),
     ]
     for kind, counts in sorted(by_kind.items()):
         lines.append(f"• when the {kind}: {counts[1]}-{counts[0]}")
