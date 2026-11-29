@@ -23,6 +23,9 @@ from .store import DecisionStore
 
 
 LAST_CHANCE = timedelta(minutes=30)
+# Only a full-point move is asked about (half points are noise); answers to
+# smaller moves asked before 2026-11-29 stay stored but are not counted.
+GUESS_MOVE = 1.0
 MISCLICK_WINDOW = timedelta(minutes=30)  # an answer can be switched once in this time
 # Before the last chance: every 3 hours until 4 hours out, then hourly.
 GUESS_OFFSETS = (LAST_CHANCE, *(timedelta(hours=h) for h in range(1, 5)))
@@ -308,8 +311,8 @@ class GuessStore:
         with self.store.connect() as connection:
             rows = connection.execute(
                 "SELECT * FROM spread_guesses WHERE event_id=? AND status='answered' "
-                "ORDER BY prompted_at",
-                (event_id,),
+                "AND abs(new_line - prev_line) >= ? ORDER BY prompted_at",
+                (event_id, GUESS_MOVE),
             ).fetchall()
         return [dict(row) for row in rows]
 
@@ -325,7 +328,9 @@ class GuessStore:
     def all(self) -> list[dict[str, Any]]:
         with self.store.connect() as connection:
             rows = connection.execute(
-                "SELECT * FROM spread_guesses WHERE status='answered' ORDER BY prompted_at"
+                "SELECT * FROM spread_guesses WHERE status='answered' "
+                "AND abs(new_line - prev_line) >= ? ORDER BY prompted_at",
+                (GUESS_MOVE,),
             ).fetchall()
         return [dict(row) for row in rows]
 

@@ -237,7 +237,7 @@ receptionist's Opus agent, not with API billing:
    install records the games already posted without announcing them.
    **Spread change guesses:** a game whose line you revealed but didn't
    bait is watched (`line_watch`, the favorite's spread you last saw). When
-   it moves, Bell asks 🔮 which way it moved (🔼 toward the favorite / 🔽
+   it moves a full point or more, Bell asks 🔮 which way it moved (🔼 toward the favorite / 🔽
    toward the other team) before showing the number, and records the guess
    with both numbers (`spread_guesses`). It keeps asking while the line keeps
    moving (checks every 3 hours, hourly in the last 4); a newer move replaces

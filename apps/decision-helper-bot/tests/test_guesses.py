@@ -141,3 +141,23 @@ def test_games_revealed_before_the_feature_start_from_the_line_at_the_reveal(tmp
     with bot.store.connect() as connection:
         row = connection.execute("SELECT team, seen_line FROM line_watch WHERE event_id='nba-a'").fetchone()
     assert (row["team"], row["seen_line"]) == ("Boston Celtics", -6)
+
+
+def test_half_point_moves_are_not_asked_about(tmp_path: Path) -> None:
+    now = datetime.now(UTC)
+    bot = bait_bot(tmp_path, now + timedelta(hours=5))
+    bot._guesses_backfilled = True
+    sent = sent_bot(bot)
+    chat = Chat()
+    tap(bot, bot.bait_board_show, "baitshowb:nba-a", chat)  # saw Celtics -5.5
+    for spread in (-6, -5):  # half a point either way
+        bot.lines.events = nba_slate(now + timedelta(hours=5), celtics_spread=spread)
+        bot.espn.started = list(bot.lines.events)
+        force_due(bot)
+        asyncio.run(bot.check_line_guesses())
+    sent.send_message.assert_not_awaited()
+    bot.lines.events = nba_slate(now + timedelta(hours=5), celtics_spread=-6.5)  # a full point
+    bot.espn.started = list(bot.lines.events)
+    force_due(bot)
+    asyncio.run(bot.check_line_guesses())
+    assert "You last saw Celtics -5.5." in sent.send_message.await_args.args[1]

@@ -54,6 +54,7 @@ from .bait import (
     side_quote,
 )
 from .guesses import (
+    GUESS_MOVE,
     LAST_CHANCE,
     GuessStore,
     format_answer,
@@ -1995,7 +1996,11 @@ class DecisionBot:
                     )
                 continue
             current = spread_for(event, watch["team"])
-            if self._quiet(now) or current is None or current == watch["seen_line"]:
+            if (
+                self._quiet(now)
+                or current is None
+                or abs(current - watch["seen_line"]) < GUESS_MOVE
+            ):
                 self.guesses.reschedule(event_id, now)
                 continue
             row, replaced = self.guesses.open_guess(watch, current, now)
