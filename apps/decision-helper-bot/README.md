@@ -248,6 +248,11 @@ receptionist's Opus agent, not with API billing:
    last chance to take the bait at the current number. Baiting a game stops
    its questions; games revealed before this existed start from Bovada's line
    at the reveal. `/baitstats` adds the guess record.
+   **Pacing:** unprompted bait messages (alerts, 🔮, ⏳, 🆕, 👥, ⚖️, ☀️) go
+   through a queue (`bait_outbox`) that the 1-minute job drains one message
+   at a time, at least 5 minutes apart, earliest tip-off first. A newer
+   message for the same game and kind replaces an unsent one, and a message
+   whose game tipped before its turn is dropped.
    **Quiet hours, 11 PM–9 AM Pacific:** no bait messages at all (line
    alerts, 👥 Picks updates, ⚖️ book divergences); checks keep running
    without moving the baseline. At 9 AM one ☀️ catch-up lists each baited

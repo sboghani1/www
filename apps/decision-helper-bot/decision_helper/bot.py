@@ -66,6 +66,7 @@ from .guesses import (
     reference_side,
     spread_for,
 )
+from .outbox import SEND_GAP, Outbox
 from .books import (
     parse_betonline,
     SCHEDULE_EVERY,
@@ -643,6 +644,8 @@ class DecisionBot:
         self.odds = odds
         self.books = BookStore(store)
         self.guesses = GuessStore(store)
+        self.outbox = Outbox(store)
+        self.send_gap = SEND_GAP
         self._guesses_backfilled = False
         self._books_scheduled_at: datetime | None = None
         self._new_bait_at: datetime | None = None
@@ -677,6 +680,7 @@ class DecisionBot:
         self.baits.initialize()
         self.books.initialize()
         self.guesses.initialize()
+        self.outbox.initialize()
         self.config.audio_dir.mkdir(parents=True, exist_ok=True)
         identity = await application.bot.get_me()
         if identity.username != self.config.expected_username:
@@ -1511,18 +1515,53 @@ class DecisionBot:
             )
         )
 
-    async def _notify(self, text: str, reply_markup: Any = None) -> Any:
-        """Send an unprompted bait message at most once. Callers record it
-        as sent first: Telegram can deliver a message and still time out
-        the reply (2026-11-17: one alert arrived six times), so a failed
-        send is logged, never retried."""
+    async def _notify(
+        self,
+        text: str,
+        reply_markup: Any = None,
+        *,
+        commence_time: str,
+        key: str | None = None,
+        kind: str = "",
+        ref: str | None = None,
+    ) -> None:
+        """Queue an unprompted bait message (see ``outbox``). The bait job
+        sends after each tick's checks, so a batch is ordered by tip-off: one
+        at a time, ``send_gap`` apart, earliest tip-off first; a newer one
+        with the same ``key`` replaces an unsent one."""
+        self.outbox.add(
+            text,
+            reply_markup.to_dict() if reply_markup is not None else None,
+            commence_time=commence_time,
+            now=utc_now(),
+            key=key,
+            kind=kind,
+            ref=ref,
+        )
+        if not self.send_gap:
+            await self.dispatch_outbox()  # unpaced (tests): send at once
+
+    async def dispatch_outbox(self) -> None:
+        """Send the next queued message if the gap since the last allows.
+        It is marked sent first and never retried: Telegram can deliver a
+        message and still time out the reply (2026-11-17: one alert arrived
+        six times)."""
+        item = self.outbox.take_next(utc_now(), self.send_gap)
+        if item is None:
+            return
+        markup = (
+            InlineKeyboardMarkup.de_json(item["markup"], None) if item["markup"] else None
+        )
         try:
-            return await self._bot.send_message(
-                self.config.allowed_user_id, text, reply_markup=reply_markup
+            message = await self._bot.send_message(
+                self.config.allowed_user_id, item["text"], reply_markup=markup
             )
         except TelegramError as error:
             log.warning("Bait message may not have been delivered: %s", error)
-            return None
+            return
+        message_id = getattr(message, "message_id", None)
+        if item["kind"] == "guess" and item["ref"] and isinstance(message_id, int):
+            self.guesses.link_message(item["ref"], message_id)
 
     def _quiet(self, now: datetime) -> bool:
         return self.quiet_hours and in_quiet_hours(now)
@@ -1930,6 +1969,10 @@ class DecisionBot:
                 await self.check_line_guesses()
             except Exception:
                 log.exception("Spread change guesses failed")
+            try:
+                await self.dispatch_outbox()
+            except Exception:
+                log.exception("Bait outbox failed")
 
     def _watch_line(self, event: MarketEvent, now: datetime, seen_at: datetime | None = None) -> None:
         """Watch a revealed, unbaited game's spread from the number seen."""
@@ -1993,6 +2036,8 @@ class DecisionBot:
                     await self._notify(
                         format_last_chance(watch, answered, event, EASTERN),
                         InlineKeyboardMarkup([side_buttons(event, "baitre")]),
+                        commence_time=event.commence_time,
+                        key=f"last:{event_id}",
                     )
                 continue
             current = spread_for(event, watch["team"])
@@ -2015,9 +2060,14 @@ class DecisionBot:
                         )
                     except TelegramError as error:
                         log.info("Old guess not edited: %s", error)
-            message = await self._notify(format_question(row, EASTERN), question_keyboard(row))
-            if message is not None:
-                self.guesses.link_message(row["id"], message.message_id)
+            await self._notify(
+                format_question(row, EASTERN),
+                question_keyboard(row),
+                commence_time=row["commence_time"],
+                key=f"guess:{event_id}",
+                kind="guess",
+                ref=row["id"],
+            )
 
     async def guess_answer(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
@@ -2138,6 +2188,7 @@ class DecisionBot:
         await self._notify(
             format_new_bait(games, revealed, now, EASTERN),
             new_bait_keyboard(games, revealed),
+            commence_time=games[0].commence_time,
         )
 
     async def bait_show(
@@ -2219,7 +2270,11 @@ class DecisionBot:
                 continue
             takes = [item for item in history if item["action"] == "take"]
             self.books.mark_alerted(row["event_id"])
-            await self._notify(format_divergence(row, takes[-1] if takes else None))
+            await self._notify(
+                format_divergence(row, takes[-1] if takes else None),
+                commence_time=row["commence_time"],
+                key=f"books:{row['event_id']}",
+            )
 
     async def send_morning_catchup(self) -> None:
         """Once quiet hours end: one message with each baited game whose
@@ -2318,6 +2373,8 @@ class DecisionBot:
         await self._notify(
             "☀️ Overnight on your bait (11 PM–9 AM PT):\n\n" + "\n\n".join(sections),
             InlineKeyboardMarkup(rows) if rows else None,
+            commence_time=min(watch["commence_time"] for watch in watches),
+            key="catchup",
         )
 
     async def check_baited_lines(self) -> None:
@@ -2359,6 +2416,8 @@ class DecisionBot:
                 f"⏰ {check_label(event.commence_time, now)}: your bait's line "
                 f"moved.\n{text}",
                 latest_keyboard(event, last),
+                commence_time=event.commence_time,
+                key=f"alert:{event.id}",
             )
 
     def _bait_text(
@@ -2399,7 +2458,9 @@ class DecisionBot:
                 await self._notify(
                     f"👥 Picks update: {last['away_team']} @ {last['home_team']} "
                     f"({start:%-I:%M %p} ET). You {verb} {describe_bait(last)}.\n"
-                    + format_views(views)
+                    + format_views(views),
+                    commence_time=last["commence_time"],
+                    key=f"picks:{last['event_id']}",
                 )
 
     async def sync_book_results(self) -> None:
