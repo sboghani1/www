@@ -828,3 +828,46 @@ def test_a_baited_game_never_shows_as_hidden(tmp_path: Path) -> None:
     tap(bot, bot.bait_take, "bait:a:-5.5:nba-a", chat)
     board = show_board(bot, chat)
     assert "· 🎣 Celtics -5.5 (-110)" in board.text and "Celtics -5.5 / Lakers +5.5" in board.text
+
+
+def test_picker_side_shows_their_record_on_the_team_and_against_the_opponent(tmp_path: Path) -> None:
+    now = datetime.now(UTC)
+    bot = bait_bot(tmp_path, now)
+    past = lambda days: timestamp(now - timedelta(days=days))
+
+    def pick(event_id, away, home, team, line, when, contract="spread", family="game_side", status="active"):
+        return {"picker_name": "Craig Trapp", "event_id": event_id, "away_team": away, "home_team": home,
+                "direction": team, "line": line, "contract_type": contract, "market_family": family,
+                "opinion_status": status, "commence_time_utc": when, "selection": f"{team} {line}"}
+
+    picks = [
+        pick("1", "Boston Celtics", "Miami Heat", "Boston Celtics", -3, past(5)),            # win on Celtics
+        pick("2", "Boston Celtics", "Utah Jazz", "Boston Celtics", -8, past(4)),             # loss on Celtics
+        pick("3", "Los Angeles Lakers", "Phoenix Suns", "Phoenix Suns", -2, past(3)),        # win against Lakers
+        pick("4", "Chicago Bulls", "Los Angeles Lakers", "Chicago Bulls", None, past(2), contract="moneyline"),  # ML loss against Lakers
+        pick("5", "Boston Celtics", "Orlando Magic", "Over", 220, past(2), family="game_total"),  # totals don't count
+        pick("6", "Boston Celtics", "Detroit Pistons", "Boston Celtics", -4, past(1), status="conditional"),  # not graded
+        pick("nba-a".removeprefix("espn-"), "Boston Celtics", "Los Angeles Lakers", "Boston Celtics", -5.5,
+             nba_slate(now)[0].commence_time),
+    ]
+    (bot.config.state_dir / "picker-picks.json").write_text(json.dumps({
+        "picks": picks,
+        "coverage": [{"picker_name": "Craig Trapp", "valid_from_date": "2000-01-01", "valid_through_date": "2100-01-01"}],
+    }))
+    final = lambda event_id, away, home, a, h, days: FinalGame(event_id, "nba", past(days), away, home, a, h)
+    bot.espn.finals = [
+        final("1", "Boston Celtics", "Miami Heat", 110, 100, 5),
+        final("2", "Boston Celtics", "Utah Jazz", 100, 95, 4),
+        final("3", "Los Angeles Lakers", "Phoenix Suns", 100, 110, 3),
+        final("4", "Chicago Bulls", "Los Angeles Lakers", 99, 101, 2),
+        final("6", "Boston Celtics", "Detroit Pistons", 120, 100, 1),
+    ]
+    asyncio.run(bot.sync_picker_grades())
+    assert bot.picker_records.record("Craig Trapp", team="Boston Celtics") == {"win": 1, "loss": 1}
+    assert bot.picker_records.record("Craig Trapp", opponent="Los Angeles Lakers") == {"win": 1, "loss": 1}
+
+    chat = Chat()
+    tap(bot, bot.bait_take, "bait:h:5.5:nba-a", chat)  # Lakers +5.5; Trapp has Celtics -5.5
+    text = chat.sent[-1].text
+    assert "⚔️ Trapp: Celtics -5.5, opposite side" in text
+    assert "   Trapp on Celtics: 1-1 · against Lakers: 1-1" in text

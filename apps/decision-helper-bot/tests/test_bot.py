@@ -138,6 +138,7 @@ def make_bot(tmp_path: Path, events, finals=()) -> DecisionBot:
     bot.quiet_hours = False  # real-clock quiet hours are tested on their own
     bot.guesses.initialize()
     bot.outbox.initialize()
+    bot.picker_records.initialize()
     bot.send_gap = timedelta(0)  # pacing is tested on its own
     return bot
 

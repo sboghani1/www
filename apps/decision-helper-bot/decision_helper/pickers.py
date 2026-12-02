@@ -16,9 +16,10 @@ import logging
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
+from datetime import datetime
 from typing import Any
 
-from .models import parse_timestamp
+from .models import grade_pick, parse_timestamp, timestamp
 
 
 log = logging.getLogger(__name__)
@@ -112,8 +113,9 @@ def describe_pick(row: dict[str, Any]) -> str:
     return text
 
 
-def format_views(views: list[PickerView]) -> str:
-    """One line per picker for a bait message."""
+def format_views(views: list[PickerView], records: "PickerRecords | None" = None) -> str:
+    """One line per picker for a bait message; with ``records``, a side
+    pick adds the picker's record on that team and against its opponent."""
     icons = {SAME: "🤝", OPPOSITE: "⚔️", NO_PICK: "➖", NOT_IN: "⏳"}
     lines = ["👥 Trapp & Cowboy (Doc's Sports):"]
     for view in views:
@@ -129,7 +131,120 @@ def format_views(views: list[PickerView]) -> str:
         else:
             text = "that day's show isn't parsed yet"
         lines.append(f"{icons[view.relation]} {name}: {text}")
+        if records is not None and view.side is not None and view.side.get("direction"):
+            team = str(view.side["direction"])
+            opponent = (
+                view.side["home_team"]
+                if team == view.side.get("away_team")
+                else view.side.get("away_team", "")
+            )
+            lines.append(
+                f"   {name} on {_short(team)}: "
+                f"{_record(records.record(view.picker, team=team))} · against "
+                f"{_short(opponent)}: "
+                f"{_record(records.record(view.picker, opponent=opponent))}"
+            )
     return "\n".join(lines)
+
+
+def _short(team: str) -> str:
+    return team.split()[-1] if team else team
+
+
+def _record(results: Counter) -> str:
+    if not (results["win"] or results["loss"] or results["push"]):
+        return "no graded picks"
+    text = f"{results['win']}-{results['loss']}"
+    if results["push"]:
+        text += f"-{results['push']}"
+    return text
+
+
+class PickerRecords:
+    """Each picker's graded full-game side picks (from the export), one per
+    game, for their record on a team and against a team. Conditional picks
+    and spreads without a number are not graded."""
+
+    def __init__(self, store: Any) -> None:
+        self.store = store
+
+    def initialize(self) -> None:
+        with self.store.connect() as connection:
+            connection.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS picker_grades (
+                    picker TEXT NOT NULL,
+                    event_id TEXT NOT NULL,
+                    team TEXT NOT NULL,
+                    opponent TEXT NOT NULL,
+                    contract_type TEXT NOT NULL,
+                    line REAL,
+                    commence_time TEXT NOT NULL,
+                    result TEXT NOT NULL,
+                    graded_at TEXT NOT NULL,
+                    PRIMARY KEY (picker, event_id)
+                );
+                """
+            )
+            connection.commit()
+
+    def ungraded(self, picks: list[dict[str, Any]], before: datetime) -> list[dict[str, Any]]:
+        """Gradable side picks for games that started before ``before``."""
+        with self.store.connect() as connection:
+            graded = {
+                (row["picker"], row["event_id"])
+                for row in connection.execute("SELECT picker, event_id FROM picker_grades")
+            }
+        return [
+            row
+            for row in picks
+            if row.get("market_family") == "game_side"
+            and row.get("opinion_status") == "active"
+            and row.get("picker_name") in PICKERS
+            and (row.get("contract_type") == "moneyline" or row.get("line") is not None)
+            and (row["picker_name"], str(row["event_id"])) not in graded
+            and parse_timestamp(row["commence_time_utc"]) < before
+        ]
+
+    def grade(self, pick: dict[str, Any], away_score: int, home_score: int, now: datetime) -> str:
+        team = str(pick["direction"])
+        moneyline = pick.get("contract_type") == "moneyline"
+        result = grade_pick(
+            pick_type="winner" if moneyline else "spread",
+            selection=team,
+            line=None if moneyline else pick.get("line"),
+            away_team=pick["away_team"],
+            home_team=pick["home_team"],
+            away_score=away_score,
+            home_score=home_score,
+        )
+        opponent = pick["home_team"] if team == pick["away_team"] else pick["away_team"]
+        with self.store.connect() as connection:
+            connection.execute(
+                "INSERT OR REPLACE INTO picker_grades VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    pick["picker_name"],
+                    str(pick["event_id"]),
+                    team,
+                    opponent,
+                    pick.get("contract_type") or "",
+                    pick.get("line"),
+                    pick["commence_time_utc"],
+                    result,
+                    timestamp(now),
+                ),
+            )
+            connection.commit()
+        return result
+
+    def record(self, picker: str, *, team: str | None = None, opponent: str | None = None) -> Counter:
+        column, value = ("team", team) if team is not None else ("opponent", opponent)
+        with self.store.connect() as connection:
+            rows = connection.execute(
+                f"SELECT result FROM picker_grades WHERE picker=? AND {column}=?",
+                (picker, value),
+            ).fetchall()
+        return Counter(row["result"] for row in rows)
 
 
 def signature(views: list[PickerView]) -> str:

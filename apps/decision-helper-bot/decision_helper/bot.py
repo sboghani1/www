@@ -92,7 +92,7 @@ from .models import (
     timestamp,
     utc_now,
 )
-from .pickers import PickerFeed, format_views, signature
+from .pickers import PickerFeed, PickerRecords, format_views, signature
 from .store import DecisionStore
 from .transcribe import WhisperTranscriber
 
@@ -644,6 +644,7 @@ class DecisionBot:
         self.odds = odds
         self.books = BookStore(store)
         self.guesses = GuessStore(store)
+        self.picker_records = PickerRecords(store)
         self.outbox = Outbox(store)
         self.send_gap = SEND_GAP
         self._guesses_backfilled = False
@@ -680,6 +681,7 @@ class DecisionBot:
         self.baits.initialize()
         self.books.initialize()
         self.guesses.initialize()
+        self.picker_records.initialize()
         self.outbox.initialize()
         self.config.audio_dir.mkdir(parents=True, exist_ok=True)
         identity = await application.bot.get_me()
@@ -1092,6 +1094,7 @@ class DecisionBot:
                 self.sync_learnings,
                 self.sync_baits,
                 self.sync_book_results,
+                self.sync_picker_grades,
             ):
                 try:
                     await step()
@@ -2364,7 +2367,7 @@ class DecisionBot:
                 if watch["picker_signature"] is not None or not nothing_yet:
                     if not lines:
                         lines.append(f"{game}: you {verb} {describe_bait(last)}")
-                    lines.append(format_views(views))
+                    lines.append(format_views(views, self.picker_records))
                 self.baits.set_picker_signature(watch["event_id"], current)
             if lines:
                 sections.append("\n".join(lines))
@@ -2430,7 +2433,7 @@ class DecisionBot:
         )
         if remember:
             self.baits.set_picker_signature(bait["event_id"], signature(views))
-        return f"{text}\n\n{format_views(views)}"
+        return f"{text}\n\n{format_views(views, self.picker_records)}"
 
     async def check_picker_updates(self) -> None:
         """Before tip, tell you once when Trapp's or Cowboy's picks on a
@@ -2458,10 +2461,33 @@ class DecisionBot:
                 await self._notify(
                     f"👥 Picks update: {last['away_team']} @ {last['home_team']} "
                     f"({start:%-I:%M %p} ET). You {verb} {describe_bait(last)}.\n"
-                    + format_views(views),
+                    + format_views(views, self.picker_records),
                     commence_time=last["commence_time"],
                     key=f"picks:{last['event_id']}",
                 )
+
+    async def sync_picker_grades(self, limit: int = 80) -> None:
+        """Grade Trapp's and Cowboy's finished side picks from the export
+        against ESPN finals (for their records on and against teams)."""
+        now = utc_now()
+        due = self.picker_records.ungraded(
+            self.pickers.load().get("picks") or [], now - timedelta(hours=3)
+        )[:limit]
+        finals: dict[str, list[FinalGame]] = {}
+        for pick in due:
+            date = (
+                parse_timestamp(pick["commence_time_utc"]).astimezone(EASTERN).strftime("%Y%m%d")
+            )
+            if date not in finals:
+                finals[date] = await self.espn.fetch_finals("nba", date)
+            game = match_final(
+                finals[date],
+                away_team=pick["away_team"],
+                home_team=pick["home_team"],
+                commence_time=pick["commence_time_utc"],
+            )
+            if game is not None:
+                self.picker_records.grade(pick, game.away_score, game.home_score, now)
 
     async def sync_book_results(self) -> None:
         """Grade BetOnline's side on each diverged game (and record every

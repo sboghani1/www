@@ -288,7 +288,11 @@ receptionist's Opus agent, not with API billing:
    message ends with where each one stands on that game (🤝 same side,
    ⚔️ opposite side, ➖ no side pick with their total if any, ⏳ that day's show
    isn't parsed yet). When their picks on a baited game arrive or change
-   before tip, Bell sends one 👥 Picks update. `/baitstats` adds "vs Trapp &
+   before tip, Bell sends one 👥 Picks update. A picker's side pick also
+   shows their record on that team and against its opponent, from their
+   finished full-game side picks in the export graded against ESPN finals
+   (`picker_grades`; totals, conditional picks and spreads without a number
+   are not graded). `/baitstats` adds "vs Trapp &
    Cowboy": your final position per game (its last bait row, when it's a
    take) graded by where each stood, and whether both were with you, both
    against you, or split.
