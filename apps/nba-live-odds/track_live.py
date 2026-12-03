@@ -28,6 +28,7 @@ import gzip
 import json
 import sys
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -46,6 +47,12 @@ LEAGUES = {
         "bovada_link": "/basketball/nba",
     },
 }
+
+# ESPN's edge can refuse its API host to a server (HTTP 403 "Access Denied")
+# while the mirror host serves the same JSON (this box since 2026-12-02).
+ESPN_PRIMARY_HOST = "site.api.espn.com"
+ESPN_MIRROR_HOST = "site.web.api.espn.com"
+_espn_primary_refused = False  # once refused, the run asks the mirror first
 
 MAX_PER_BREAK = 2
 SECOND_CAPTURE_AFTER = {"q1": 60, "half": 300}  # seconds after the first capture
@@ -134,8 +141,28 @@ def parse_espn(data: dict) -> list[dict]:
     return games
 
 
+def espn_json(url: str, params: dict[str, str]):
+    """get_json; a 403 from ESPN's API host is asked again at its mirror host."""
+    global _espn_primary_refused
+    mirror = url.replace(f"//{ESPN_PRIMARY_HOST}/", f"//{ESPN_MIRROR_HOST}/", 1)
+    urls = [url] if mirror == url else [mirror, url] if _espn_primary_refused else [url, mirror]
+    for i, candidate in enumerate(urls):
+        try:
+            data = get_json(candidate, params)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 403 and i + 1 < len(urls):
+                if candidate == url:
+                    _espn_primary_refused = True
+                continue
+            raise
+        if candidate == url:
+            _espn_primary_refused = False
+        return data
+    raise AssertionError("unreachable")
+
+
 def espn_games(league: str, date: str) -> list[dict]:
-    return parse_espn(get_json(LEAGUES[league]["espn"], {"dates": date}))
+    return parse_espn(espn_json(LEAGUES[league]["espn"], {"dates": date}))
 
 
 def break_kind(g: dict) -> str | None:

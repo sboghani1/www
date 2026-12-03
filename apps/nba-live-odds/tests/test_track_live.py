@@ -83,5 +83,54 @@ class Markets(unittest.TestCase):
         self.assertIsNone(t.match_event(game(), []))
 
 
+class EspnMirror(unittest.TestCase):
+    """Since 2026-12-02 ~12:41 ET ESPN's edge answers site.api.espn.com with
+    HTTP 403 to this server while site.web.api.espn.com serves the same
+    scoreboard; the 12-02 run logged 490 "espn error 403" polls and captured
+    nothing until systemd killed it at its 17 h limit."""
+
+    PAYLOAD = {"events": []}
+
+    def setUp(self):
+        self._get_json = t.get_json
+        t._espn_primary_refused = False
+        self.hosts = []
+
+    def tearDown(self):
+        t.get_json = self._get_json
+        t._espn_primary_refused = False
+
+    def fake(self, refuse_primary=True, code=403):
+        import urllib.error
+        from urllib.parse import urlsplit
+
+        def get_json(url, params):
+            host = urlsplit(url).hostname
+            self.hosts.append(host)
+            if host == "site.api.espn.com" and refuse_primary or code != 403:
+                raise urllib.error.HTTPError(url, code, "Forbidden", {}, None)
+            return self.PAYLOAD
+        t.get_json = get_json
+
+    def test_refused_api_host_is_asked_at_the_mirror(self):
+        self.fake()
+        self.assertEqual(t.espn_games("nba", "20261202"), [])
+        self.assertEqual(t.espn_games("nba", "20261202"), [])
+        # One refusal, then the rest of the run asks the mirror first.
+        self.assertEqual(self.hosts, ["site.api.espn.com", "site.web.api.espn.com", "site.web.api.espn.com"])
+
+    def test_open_api_host_is_used_as_before(self):
+        self.fake(refuse_primary=False)
+        self.assertEqual(t.espn_games("nba", "20261202"), [])
+        self.assertEqual(self.hosts, ["site.api.espn.com"])
+
+    def test_other_errors_do_not_try_the_mirror(self):
+        import urllib.error
+        self.fake(code=500)
+        with self.assertRaises(urllib.error.HTTPError):
+            t.espn_games("nba", "20261202")
+        self.assertEqual(self.hosts, ["site.api.espn.com"])
+
+
 if __name__ == "__main__":
     unittest.main()
