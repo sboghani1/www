@@ -198,3 +198,45 @@ def test_fetch_schedule_fails_whole_window_on_one_bad_day() -> None:
 
     with pytest.raises(RuntimeError, match="HTTP 400"):
         fetch_schedule(now=now, days=3, client=client)
+
+
+def test_fetch_asks_the_mirror_host_when_the_api_host_refuses(monkeypatch) -> None:
+    # Since 2026-12-02 ESPN's edge answers site.api.espn.com with 403 to this
+    # server while site.web.api.espn.com serves the same scoreboard.
+    from wnba_poller import espn
+
+    hosts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hosts.append(request.url.host)
+        if request.url.host == "site.api.espn.com":
+            return httpx.Response(403, text="Access Denied")
+        return httpx.Response(200, json=_payload())
+
+    monkeypatch.setattr(espn, "_primary_refused", False, raising=False)
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    now = datetime(2026, 8, 5, 2, 30, tzinfo=timezone.utc)
+
+    games = fetch_schedule(now=now, days=2, client=client)
+
+    assert [game.espn_event_id for game in games] == ["401"]
+    # One refusal, then the rest of the run asks the mirror first.
+    assert hosts == ["site.api.espn.com", "site.web.api.espn.com", "site.web.api.espn.com"]
+
+
+def test_fetch_other_errors_do_not_try_the_mirror(monkeypatch) -> None:
+    from wnba_poller import espn
+
+    hosts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hosts.append(request.url.host)
+        return httpx.Response(500)
+
+    monkeypatch.setattr(espn, "_primary_refused", False, raising=False)
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    now = datetime(2026, 8, 5, 2, 30, tzinfo=timezone.utc)
+
+    with pytest.raises(RuntimeError, match="HTTP 500"):
+        fetch_schedule(now=now, days=1, client=client)
+    assert hosts == ["site.api.espn.com"]

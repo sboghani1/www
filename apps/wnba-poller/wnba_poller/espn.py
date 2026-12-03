@@ -18,6 +18,11 @@ ESPN_SCOREBOARD_URL = (
     "https://site.api.espn.com/apis/site/v2/sports/"
     "basketball/wnba/scoreboard"
 )
+# ESPN's edge can refuse one API host to a server (HTTP 403 "Access Denied")
+# while its mirror host serves the same JSON (this box since 2026-12-02).
+ESPN_PRIMARY_HOST = "site.api.espn.com"
+ESPN_MIRROR_HOST = "site.web.api.espn.com"
+_primary_refused = False  # this run asks the mirror first once refused
 
 
 def rolling_date_range(
@@ -179,14 +184,31 @@ def _fetch_for_date_query(
     if client is None:
         client = httpx.Client(timeout=timeout)
     try:
-        try:
-            response = client.get(
-                ESPN_SCOREBOARD_URL,
-                params={"dates": date_query, "limit": "500"},
-                headers={"User-Agent": "wnba-poller/0.1"},
-            )
-        except httpx.HTTPError as exc:
-            raise RuntimeError("ESPN schedule request failed") from exc
+        global _primary_refused
+        mirror = ESPN_SCOREBOARD_URL.replace(
+            f"//{ESPN_PRIMARY_HOST}/", f"//{ESPN_MIRROR_HOST}/", 1
+        )
+        urls = (
+            [mirror, ESPN_SCOREBOARD_URL]
+            if _primary_refused
+            else [ESPN_SCOREBOARD_URL, mirror]
+        )
+        for index, url in enumerate(urls):
+            try:
+                response = client.get(
+                    url,
+                    params={"dates": date_query, "limit": "500"},
+                    headers={"User-Agent": "wnba-poller/0.1"},
+                )
+            except httpx.HTTPError as exc:
+                raise RuntimeError("ESPN schedule request failed") from exc
+            if response.status_code == 403 and index + 1 < len(urls):
+                if url == ESPN_SCOREBOARD_URL:
+                    _primary_refused = True
+                continue
+            if url == ESPN_SCOREBOARD_URL and 200 <= response.status_code < 300:
+                _primary_refused = False
+            break
         if not 200 <= response.status_code < 300:
             raise RuntimeError(
                 f"ESPN schedule request returned HTTP {response.status_code}"
