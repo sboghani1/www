@@ -178,3 +178,89 @@ def test_audio_cut_short_while_youtube_processes_is_refused() -> None:
     check_complete(300.0, None)  # no reported length: nothing to compare
     with pytest.raises(RuntimeError, match="177 s of the video's 502 s"):
         check_complete(176.7, 502)
+
+
+class _Response:
+    def __init__(self, body: bytes) -> None:
+        self.body = body
+
+    def read(self, *args) -> bytes:
+        return self.body
+
+    def __enter__(self) -> "_Response":
+        return self
+
+    def __exit__(self, *args) -> None:
+        return None
+
+
+def test_espn_schedule_asks_the_mirror_host_when_the_api_host_refuses(monkeypatch) -> None:
+    # Since 2026-12-02 ESPN's edge answers site.api.espn.com with 403 to this
+    # server while site.web.api.espn.com serves the same scoreboard.
+    import io
+    import json
+    import urllib.error
+
+    from nfl_audio_parser import nba_channel
+
+    board = {
+        "events": [
+            {
+                "id": "401",
+                "date": "2026-12-04T00:30Z",
+                "competitions": [
+                    {
+                        "competitors": [
+                            {"homeAway": "home", "team": {"displayName": "Boston Celtics"}},
+                            {"homeAway": "away", "team": {"displayName": "Miami Heat"}},
+                        ]
+                    }
+                ],
+            }
+        ]
+    }
+    asked: list[str] = []
+
+    def urlopen(url: str, timeout: float = 0) -> _Response:
+        asked.append(url)
+        if "//site.api.espn.com/" in url:
+            raise urllib.error.HTTPError(url, 403, "Forbidden", {}, io.BytesIO(b""))
+        return _Response(json.dumps(board).encode())
+
+    monkeypatch.setattr(nba_channel, "_espn_primary_refused", False, raising=False)
+    monkeypatch.setattr(nba_channel.urllib.request, "urlopen", urlopen)
+    events = nba_channel.espn_schedule(date(2026, 12, 3))
+    assert [(row["away_team"], row["home_team"]) for row in events] == [
+        ("Miami Heat", "Boston Celtics")
+    ]
+    assert asked == [
+        "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=20261203",
+        "https://site.web.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=20261203",
+    ]
+    # The rest of the run asks the mirror first.
+    asked.clear()
+    nba_channel.espn_schedule(date(2026, 12, 4))
+    assert asked == [
+        "https://site.web.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=20261204"
+    ]
+
+
+def test_espn_schedule_raises_other_errors_without_the_mirror(monkeypatch) -> None:
+    import io
+    import urllib.error
+
+    import pytest
+
+    from nfl_audio_parser import nba_channel
+
+    asked: list[str] = []
+
+    def urlopen(url: str, timeout: float = 0) -> _Response:
+        asked.append(url)
+        raise urllib.error.HTTPError(url, 500, "Server Error", {}, io.BytesIO(b""))
+
+    monkeypatch.setattr(nba_channel, "_espn_primary_refused", False, raising=False)
+    monkeypatch.setattr(nba_channel.urllib.request, "urlopen", urlopen)
+    with pytest.raises(urllib.error.HTTPError):
+        nba_channel.espn_schedule(date(2026, 12, 3))
+    assert len(asked) == 1

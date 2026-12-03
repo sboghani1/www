@@ -25,6 +25,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -51,6 +52,11 @@ EASTERN = ZoneInfo("America/New_York")
 ESPN_SCOREBOARD = (
     "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard"
 )
+# ESPN's edge can refuse one API host to a server (HTTP 403 "Access Denied")
+# while its mirror host serves the same JSON (this box since 2026-12-02).
+ESPN_PRIMARY_HOST = "site.api.espn.com"
+ESPN_MIRROR_HOST = "site.web.api.espn.com"
+_espn_primary_refused = False  # this run asks the mirror first once refused
 DEFAULT_STATE = Path("/var/lib/decision-helper-bot/nba-channel-state.json")
 DEFAULT_EXPORT = Path("/var/lib/decision-helper-bot/picker-picks.json")
 DEFAULT_LOCK = Path("/var/lib/decision-helper-bot/nba-channel.lock")
@@ -248,10 +254,32 @@ def check_complete(duration: float, reported: float | None) -> None:
         )
 
 
+def _espn_json(url: str) -> Any:
+    """GET ``url``; a 403 from ESPN's API host is asked again at its mirror."""
+    global _espn_primary_refused
+    mirror = url.replace(f"//{ESPN_PRIMARY_HOST}/", f"//{ESPN_MIRROR_HOST}/", 1)
+    if mirror == url:
+        urls = [url]
+    else:
+        urls = [mirror, url] if _espn_primary_refused else [url, mirror]
+    for index, candidate in enumerate(urls):
+        try:
+            with urllib.request.urlopen(candidate, timeout=30) as response:
+                body = json.load(response)
+        except urllib.error.HTTPError as error:
+            if error.code == 403 and index + 1 < len(urls):
+                if candidate == url:
+                    _espn_primary_refused = True
+                continue
+            raise
+        if candidate == url:
+            _espn_primary_refused = False
+        return body
+    raise AssertionError("unreachable")
+
+
 def espn_schedule(day: date) -> list[dict[str, Any]]:
-    url = f"{ESPN_SCOREBOARD}?dates={day:%Y%m%d}"
-    with urllib.request.urlopen(url, timeout=30) as response:
-        body = json.load(response)
+    body = _espn_json(f"{ESPN_SCOREBOARD}?dates={day:%Y%m%d}")
     events = []
     for event in body.get("events") or []:
         competition = (event.get("competitions") or [{}])[0]
