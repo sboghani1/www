@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from datetime import timedelta
 from typing import Any
 
@@ -18,6 +19,13 @@ SCOREBOARD_URLS = {
         "basketball/nba/scoreboard"
     ),
 }
+
+# ESPN's edge can refuse one API host to a server (HTTP 403 "Access Denied")
+# while its mirror host serves the same JSON. A refused host is skipped for
+# MIRROR_MEMO_S, then tried again.
+PRIMARY_HOST = "site.api.espn.com"
+MIRROR_HOST = "site.web.api.espn.com"
+MIRROR_MEMO_S = 600.0
 
 
 def parse_scoreboard_events(
@@ -144,6 +152,7 @@ class EspnClient:
     ) -> None:
         self._owns_client = client is None
         self.client = client or httpx.AsyncClient(timeout=timeout)
+        self._primary_refused_at: float | None = None
 
     async def close(self) -> None:
         if self._owns_client:
@@ -162,12 +171,27 @@ class EspnClient:
         url = SCOREBOARD_URLS.get(sport)
         if url is None:
             raise ValueError("sport must be nfl or nba")
-        try:
-            response = await self.client.get(url, params={"dates": date, "limit": "100"})
-        except httpx.HTTPError as error:
-            raise RuntimeError("ESPN scoreboard request failed") from error
+        mirror = url.replace(f"//{PRIMARY_HOST}/", f"//{MIRROR_HOST}/", 1)
+        refused = (
+            self._primary_refused_at is not None
+            and time.monotonic() - self._primary_refused_at < MIRROR_MEMO_S
+        )
+        urls = [mirror, url] if refused else [url, mirror]
+        params = {"dates": date, "limit": "100"}
+        for index, candidate in enumerate(urls):
+            try:
+                response = await self.client.get(candidate, params=params)
+            except httpx.HTTPError as error:
+                raise RuntimeError("ESPN scoreboard request failed") from error
+            if response.status_code == 403 and index + 1 < len(urls):
+                if candidate == url:
+                    self._primary_refused_at = time.monotonic()
+                continue
+            break
         if not 200 <= response.status_code < 300:
             raise RuntimeError(
                 f"ESPN scoreboard returned HTTP {response.status_code}"
             )
+        if response.request.url.host == PRIMARY_HOST:
+            self._primary_refused_at = None
         return response.json()

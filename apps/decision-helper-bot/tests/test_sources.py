@@ -172,6 +172,47 @@ def test_espn_client_uses_league_scoreboard() -> None:
     assert seen == [("/apis/site/v2/sports/basketball/nba/scoreboard", "20261025")]
 
 
+def test_espn_client_asks_the_mirror_host_when_refused() -> None:
+    # ESPN's edge can answer one API host with 403 to this server while its
+    # mirror host serves the same scoreboard (2026-12-02).
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.host)
+        if request.url.host == "site.api.espn.com":
+            return httpx.Response(403, text="Access Denied")
+        return httpx.Response(200, json=espn_payload())
+
+    client = EspnClient(client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    assert asyncio.run(client.fetch_finals("nba", "20261025"))
+    assert seen == ["site.api.espn.com", "site.web.api.espn.com"]
+    # The refusal is remembered: the next call goes straight to the mirror.
+    asyncio.run(client.fetch_finals("nba", "20261026"))
+    assert seen[2:] == ["site.web.api.espn.com"]
+
+
+def test_espn_client_raises_when_every_host_refuses() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, text="Access Denied")
+
+    client = EspnClient(client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    with pytest.raises(RuntimeError, match="HTTP 403"):
+        asyncio.run(client.fetch_finals("nba", "20261025"))
+
+
+def test_espn_client_does_not_mask_other_errors() -> None:
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.host)
+        return httpx.Response(500)
+
+    client = EspnClient(client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    with pytest.raises(RuntimeError, match="HTTP 500"):
+        asyncio.run(client.fetch_finals("nba", "20261025"))
+    assert seen == ["site.api.espn.com"]
+
+
 def test_extraction_keeps_one_final_per_game_and_family() -> None:
     from decision_helper.models import extraction_from_payload
     from helpers import extraction_payload, make_events
