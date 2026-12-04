@@ -871,3 +871,33 @@ def test_picker_side_shows_their_record_on_the_team_and_against_the_opponent(tmp
     text = chat.sent[-1].text
     assert "⚔️ Trapp: Celtics -5.5, opposite side" in text
     assert "   Trapp on Celtics: 1-1 · against Lakers: 1-1" in text
+
+
+def test_bait_covers_two_days_out_and_skips_sheet_only_copies_unless_espn_failed(tmp_path: Path) -> None:
+    from zoneinfo import ZoneInfo
+
+    eastern = ZoneInfo("America/New_York")
+    noon = datetime.now(eastern).replace(hour=12, minute=0, second=0, microsecond=0).astimezone(UTC)
+    import decision_helper.bot as bot_module
+    original = bot_module.utc_now
+    bot_module.utc_now = lambda: noon
+    try:
+        saturday = MarketEvent(**{**nba_slate(noon)[0].__dict__, "id": "nba-sat",
+                                  "commence_time": timestamp(noon + timedelta(days=2, hours=7))})
+        sheet_only = MarketEvent(**{**nba_slate(noon)[1].__dict__, "id": "sheet-x",
+                                    "away_team": "Miami Heat", "home_team": "Utah Jazz"})
+        bot = make_bot(tmp_path, [saturday, sheet_only])
+        bot.baits.initialize()
+        bot.espn.started = [saturday]  # ESPN answers and doesn't list the sheet-only game
+        events = asyncio.run(bot.bait_events())
+        assert [event.id for event in events] == ["nba-sat"]
+        chat = Chat()
+        assert f"{(noon + timedelta(days=2)).astimezone(eastern):%A}, " in show_board(bot, chat).text
+
+        async def failing(sport, date):
+            raise RuntimeError("ESPN down")
+
+        bot.espn.fetch_events = failing  # an outage: the sheet keeps games pickable
+        assert {event.id for event in asyncio.run(bot.bait_events())} == {"nba-sat", "sheet-x"}
+    finally:
+        bot_module.utc_now = original

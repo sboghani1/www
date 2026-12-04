@@ -221,7 +221,8 @@ receptionist's Opus agent, not with API billing:
    least a full point from the last number you saw (your last tap, or the
    last alert), Bell sends the same Latest line prompt unasked. Smaller moves
    and juice changes stay quiet, and a new tap resets the baseline.
-   **New bait:** when an NBA game on today's or tomorrow's slate gets its
+   **New bait:** when an NBA game in the next three ET days (today and the
+   two after; `/bait` shows the same days) gets its
    first line (Bovada, or BetOnline before Bovada posts), Bell announces it
    once (🆕, table `bait_new_games`). Games are batched: the message goes out
    when no new game has appeared for 15 minutes, or an hour after the first,

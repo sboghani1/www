@@ -914,7 +914,7 @@ def format_board(
         start = parse_timestamp(event.commence_time)
         if start.astimezone(eastern).date() != day:
             day = start.astimezone(eastern).date()
-            title = "Today" if day == today else "Tomorrow" if (day - today).days == 1 else f"{day:%a}"
+            title = "Today" if day == today else "Tomorrow" if (day - today).days == 1 else f"{day:%A}"
             lines.append("")
             lines.append(f"{title}, {day:%a %b %-d}")
         if has_line(event):

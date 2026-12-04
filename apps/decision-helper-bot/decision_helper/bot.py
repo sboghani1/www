@@ -113,6 +113,7 @@ PACIFIC = ZoneInfo("America/Los_Angeles")
 BETONLINE_TIMES = (time(0, 0), time(15, 0), time(20, 0))
 # Bait messages wait out the night (Pacific); what changed is sent together
 # when quiet hours end.
+BAIT_DAYS = 3  # today and the next two days (ET) on /bait and in 🆕 messages
 QUIET_START = time(23, 0)
 QUIET_END = time(9, 0)
 # New games are announced together once the book stops adding them for a
@@ -1013,6 +1014,7 @@ class DecisionBot:
         lines_as_of: datetime | None = None,
         day_offsets: range | None = None,
         sports: tuple[str, ...] = ("nfl", "nba"),
+        sheet_only_on_failure: bool = False,
     ) -> list[MarketEvent]:
         """ESPN games from the last few days through the next week, with
         BetOnline lines from the forwarder's sheet (no paid API calls).
@@ -1020,7 +1022,9 @@ class DecisionBot:
         ``lines_as_of`` swaps in the lines BetOnline showed at that time, and
         centers the window on it (a reparsed older note).
         ``day_offsets`` limits the ESPN days (ET, relative to today).
-        ``sports`` limits the leagues.
+        ``sports`` limits the leagues. ``sheet_only_on_failure`` adds games
+        that only the lines sheet has just for dates ESPN failed to return
+        (the bait features; otherwise a game ESPN lists later gets a second id).
         """
         now = lines_as_of or utc_now()
         today = now.astimezone(EASTERN).date()
@@ -1045,10 +1049,12 @@ class DecisionBot:
                 return_exceptions=True,
             )
             games: dict[str, MarketEvent] = {}
+            failed_dates: set[str] = set()
             for date, result in zip(dates, results):
                 if isinstance(result, BaseException):
                     log.warning("ESPN fetch failed for %s %s: %s", sport, date, result)
                     failures.append(f"{sport.upper()} {date}: {result}")
+                    failed_dates.add(date)
                     continue
                 for game in result:
                     if parse_timestamp(game.commence_time) <= now + CANDIDATE_WINDOW:
@@ -1077,6 +1083,11 @@ class DecisionBot:
                 for line in sheet
                 if line.id not in matched
                 and now < parse_timestamp(line.commence_time) <= now + CANDIDATE_WINDOW
+                and (
+                    not sheet_only_on_failure
+                    or parse_timestamp(line.commence_time).astimezone(EASTERN).strftime("%Y%m%d")
+                    in failed_dates
+                )
             )
         if not events and failures:
             raise RuntimeError("Game data unavailable (" + "; ".join(failures[:4]) + ")")
@@ -1510,13 +1521,20 @@ class DecisionBot:
     # --- Bait tracker ----------------------------------------------------
 
     async def bait_events(self) -> list[MarketEvent]:
-        """The NBA games to bait: today's and tomorrow's (ET). Bovada posts
-        next-day lines late, so some may have no line yet."""
-        return self._today_and_tomorrow(
-            await self._with_betonline(
-                await self.candidate_events(day_offsets=range(0, 2), sports=("nba",))
+        """The NBA games to bait: today's and the next two days' (ET), so
+        lines the books post two days out are offered too. Some may have no
+        line yet."""
+        today = utc_now().astimezone(EASTERN).date()
+        days = {today + timedelta(days=offset) for offset in range(BAIT_DAYS)}
+        return [
+            event
+            for event in await self._with_betonline(
+                await self.candidate_events(
+                    day_offsets=range(0, BAIT_DAYS), sports=("nba",), sheet_only_on_failure=True
+                )
             )
-        )
+            if parse_timestamp(event.commence_time).astimezone(EASTERN).date() in days
+        ]
 
     async def _notify(
         self,
@@ -1591,7 +1609,7 @@ class DecisionBot:
             self._betonline = self._load_betonline()
         if self._betonline is not None and self._betonline[0] >= betonline_slot(now):
             return
-        payload = await self.odds.fetch_betonline(now, now + timedelta(days=2))
+        payload = await self.odds.fetch_betonline(now, now + timedelta(days=BAIT_DAYS))
         self._betonline_path.write_text(
             json.dumps({"fetched_at": timestamp(now), "payload": payload}),
             encoding="utf-8",
