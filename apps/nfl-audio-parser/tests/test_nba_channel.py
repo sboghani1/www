@@ -264,3 +264,71 @@ def test_espn_schedule_raises_other_errors_without_the_mirror(monkeypatch) -> No
     with pytest.raises(urllib.error.HTTPError):
         nba_channel.espn_schedule(date(2026, 12, 3))
     assert len(asked) == 1
+
+
+BOT_CHECK = (
+    "Unable to download YouTube audio: ERROR: [youtube] abc: Sign in to "
+    "confirm you’re not a bot. Use --cookies for the authentication."
+)
+
+
+def _runner(tmp_path, sleeps: list[float]):
+    from nfl_audio_parser import nba_channel
+
+    return nba_channel.Runner(
+        channel=nba_channel.CHANNELS["docs-sports"],
+        state_path=tmp_path / "state.json",
+        store_binary=tmp_path / "store",
+        proxy="http://127.0.0.1:1",
+        claude_binary="claude",
+        claude_model="model",
+        log=lambda line: None,
+        sleep=sleeps.append,
+    )
+
+
+def test_download_waits_out_a_passing_youtube_bot_check(tmp_path, monkeypatch) -> None:
+    from nfl_audio_parser import nba_channel
+
+    answers = [RuntimeError(BOT_CHECK), RuntimeError(BOT_CHECK), "ok"]
+
+    def download_audio(url, directory, proxy):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return (directory / "source.m4a", datetime(2026, 12, 5, tzinfo=UTC), 400.0)
+
+    monkeypatch.setattr(nba_channel, "download_audio", download_audio)
+    sleeps: list[float] = []
+    path, _, _ = _runner(tmp_path, sleeps).download("https://example.test/v", tmp_path)
+
+    assert path.name == "source.m4a"
+    assert sleeps == list(nba_channel.BOT_CHECK_WAITS[:2])
+
+
+def test_download_fails_other_errors_at_once_and_caps_bot_check_waits(
+    tmp_path, monkeypatch
+) -> None:
+    import pytest
+
+    from nfl_audio_parser import nba_channel
+
+    def refused(url, directory, proxy):
+        raise RuntimeError("Unable to download YouTube audio: HTTP Error 404")
+
+    monkeypatch.setattr(nba_channel, "download_audio", refused)
+    sleeps: list[float] = []
+    runner = _runner(tmp_path, sleeps)
+    with pytest.raises(RuntimeError, match="404"):
+        runner.download("https://example.test/v", tmp_path)
+    assert sleeps == []
+
+    def blocked(url, directory, proxy):
+        raise RuntimeError(BOT_CHECK)
+
+    monkeypatch.setattr(nba_channel, "download_audio", blocked)
+    for _ in range(3):  # a lasting block: later videos stop waiting
+        with pytest.raises(RuntimeError, match="not a bot"):
+            runner.download("https://example.test/v", tmp_path)
+    assert sum(sleeps) <= nba_channel.BOT_CHECK_BUDGET
+    assert sleeps[: len(nba_channel.BOT_CHECK_WAITS)] == list(nba_channel.BOT_CHECK_WAITS)

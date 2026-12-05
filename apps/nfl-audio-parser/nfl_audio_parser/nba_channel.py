@@ -25,6 +25,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -70,6 +71,13 @@ MAX_ATTEMPTS = 3
 # YouTube is still processing it (2026-11-13: 177 s of a 502 s show). Audio
 # shorter than this share of the reported length fails and is retried.
 MIN_AUDIO_SHARE = 0.95
+# YouTube now and then answers the shared proxy address with its bot check
+# ("Sign in to confirm you're not a bot") for a few minutes; each time it
+# lifted within about 20 minutes, while a failed run waited hours for the next
+# timer and used up one of the video's attempts. A run waits it out with these
+# pauses, capped per run so a lasting block still fails the run.
+BOT_CHECK_WAITS = (60, 120, 300, 600, 900)
+BOT_CHECK_BUDGET = 2400  # seconds of waiting per run, across all videos
 PRIVATE_AVAILABILITY = {"subscriber_only", "premium_only", "needs_auth"}
 MONTHS = {
     name: number
@@ -243,6 +251,12 @@ def download_audio(
         datetime.fromtimestamp(int(published), UTC),
         float(reported) if isinstance(reported, (int, float)) and reported > 0 else None,
     )
+
+
+def is_bot_check(message: str) -> bool:
+    """YouTube's "confirm you're not a bot" refusal (an address block, not
+    the video's fault)."""
+    return "not a bot" in message.casefold()
 
 
 def check_complete(duration: float, reported: float | None) -> None:
@@ -741,6 +755,7 @@ class Runner:
         config_path: Path = DEFAULT_CONFIG,
         dry_run: bool = False,
         log: Callable[[str], None] = lambda line: print(line, flush=True),
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self.channel = channel
         self.state_path = state_path
@@ -751,6 +766,8 @@ class Runner:
         self.config_path = config_path
         self.dry_run = dry_run
         self.log = log
+        self.sleep = sleep
+        self.bot_check_wait_left = BOT_CHECK_BUDGET
         self.state: dict[str, dict[str, Any]] = (
             json.loads(state_path.read_text(encoding="utf-8"))
             if state_path.is_file()
@@ -788,12 +805,34 @@ class Runner:
             found.setdefault(candidate.reference_hash, candidate)
         return sorted(found.values(), key=lambda item: item.title_date)
 
+    def download(
+        self, url: str, directory: Path
+    ) -> tuple[Path, datetime, float | None]:
+        """``download_audio``, waiting out YouTube's passing bot check."""
+        waits = iter(BOT_CHECK_WAITS)
+        while True:
+            try:
+                return download_audio(url, directory, self.proxy)
+            except RuntimeError as error:
+                pause = next(waits, None)
+                if (
+                    not is_bot_check(str(error))
+                    or pause is None
+                    or pause > self.bot_check_wait_left
+                ):
+                    raise
+            for leftover in directory.glob("source.*"):
+                leftover.unlink()
+            self.bot_check_wait_left -= pause
+            self.log(f"YouTube bot check; retrying the download in {pause} s")
+            self.sleep(pause)
+
     def process(self, candidate: Candidate) -> dict[str, Any]:
         transcript_id = None
         try:
             with tempfile.TemporaryDirectory(prefix="nba-channel-") as directory:
-                audio, published, reported = download_audio(
-                    candidate.url, Path(directory), self.proxy
+                audio, published, reported = self.download(
+                    candidate.url, Path(directory)
                 )
                 duration = media_duration(audio)
                 check_complete(duration, reported)
