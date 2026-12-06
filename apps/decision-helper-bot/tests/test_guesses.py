@@ -77,8 +77,10 @@ def test_unbaited_reveal_asks_which_way_the_line_moved_then_offers_a_last_chance
     assert "you guessed toward Celtics, ❌ wrong. Celtics -5.5 → -4.5 (toward Lakers)." in text
     answered = buttons(query.edit_message_text.await_args.kwargs["reply_markup"])
     assert answered["Celtics -4.5"] == "baitre:a:-4.5:nba-a" and answered["Lakers +4.5"] == "baitre:h:4.5:nba-a"
+    # Tapping an answered question again re-shows the result (the first edit
+    # may have failed) without changing the answer.
     query = tap(bot, bot.guess_answer, newer["🔽 Toward Lakers"], chat)
-    assert query.answer.await_args.args[0] == "Already answered."
+    assert "you guessed toward Celtics, ❌ wrong." in query.edit_message_text.await_args.args[0]
 
     # A misclick can be switched once; it's flagged in the record.
     fix = answered["↩️ Misclick: I meant toward Lakers"]
@@ -161,3 +163,28 @@ def test_half_point_moves_are_not_asked_about(tmp_path: Path) -> None:
     force_due(bot)
     asyncio.run(bot.check_line_guesses())
     assert "You last saw Celtics -5.5." in sent.send_message.await_args.args[1]
+
+
+def test_a_telegram_error_acknowledging_the_tap_still_shows_the_result(tmp_path: Path) -> None:
+    from telegram.error import NetworkError
+
+    now = datetime.now(UTC)
+    bot = bait_bot(tmp_path, now + timedelta(hours=5))
+    bot._guesses_backfilled = True
+    sent = sent_bot(bot)
+    chat = Chat()
+    tap(bot, bot.bait_board_show, "baitshowb:nba-a", chat)
+    bot.lines.events = nba_slate(now + timedelta(hours=5), celtics_spread=-7)
+    bot.espn.started = list(bot.lines.events)
+    force_due(bot)
+    asyncio.run(bot.check_line_guesses())
+    toward = buttons(sent.send_message.await_args.kwargs["reply_markup"])["🔼 Toward Celtics"]
+
+    query = SimpleNamespace(
+        data=toward,
+        answer=AsyncMock(side_effect=NetworkError("httpx.ConnectError: ")),
+        edit_message_text=AsyncMock(),
+        message=chat,
+    )
+    asyncio.run(bot.guess_answer(SimpleNamespace(callback_query=query), SimpleNamespace()))
+    assert "you guessed toward Celtics, ✅ right." in query.edit_message_text.await_args.args[0]

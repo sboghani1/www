@@ -2102,14 +2102,17 @@ class DecisionBot:
         row = self.guesses.answer(guess_id, "toward" if code == "t" else "away", now)
         if row is None:
             existing = self.guesses.get(guess_id)
-            await query.answer(
-                "Already answered."
-                if existing is not None and existing["status"] == "answered"
-                else "The line moved again; answer the newer 🔮 question.",
-                show_alert=True,
-            )
-            return
-        await query.answer()
+            if existing is None or existing["status"] != "answered":
+                await self._ack(
+                    query,
+                    "The line moved again; answer the newer 🔮 question.",
+                    show_alert=True,
+                )
+                return
+            # Answered already, but the message may still show the buttons
+            # (a failed edit): show the result again instead.
+            row = existing
+        await self._ack(query)
         try:
             event = await self._bait_event(row["event_id"])
         except Exception as error:
@@ -2118,6 +2121,15 @@ class DecisionBot:
         now_line = spread_for(event, row["team"]) if event is not None else None
         self.guesses.saw(row["event_id"], row["new_line"] if now_line is None else now_line, now)
         await self._show_guess_result(query, row, event, now_line, now)
+
+    @staticmethod
+    async def _ack(query: Any, text: str | None = None, show_alert: bool = False) -> None:
+        """Answer a button tap. The answer is already saved by then, so a
+        Telegram hiccup here must not stop the message from updating."""
+        try:
+            await query.answer(text, show_alert=show_alert)
+        except TelegramError as error:
+            log.warning("Callback answer failed: %s", error)
 
     async def _show_guess_result(
         self, query: Any, row: dict[str, Any], event: MarketEvent | None,
@@ -2139,7 +2151,7 @@ class DecisionBot:
             await query.edit_message_text(
                 text, reply_markup=InlineKeyboardMarkup(rows) if rows else None
             )
-        except BadRequest as error:
+        except TelegramError as error:
             log.info("Guess message not edited: %s", error)
 
     async def guess_fix(
@@ -2152,11 +2164,11 @@ class DecisionBot:
         now = utc_now()
         row = self.guesses.switch(guess_id, now)
         if row is None:
-            await query.answer(
-                "An answer can be switched once, within 30 minutes.", show_alert=True
+            await self._ack(
+                query, "An answer can be switched once, within 30 minutes.", show_alert=True
             )
             return
-        await query.answer()
+        await self._ack(query)
         try:
             event = await self._bait_event(row["event_id"])
         except Exception as error:
