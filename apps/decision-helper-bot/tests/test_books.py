@@ -137,6 +137,85 @@ def test_a_game_missing_from_the_books_is_retried_then_missed_at_tip(tmp_path: P
     assert {row["status"] for row in bot.books.all()} == {"missed"}
 
 
+class RejectingOdds(FakeOdds):
+    """An Odds API that answers every read with an error (a rejected key)."""
+
+    def __init__(self) -> None:
+        super().__init__([])
+        self.betonline_calls = 0
+
+    @staticmethod
+    def _error():
+        from decision_helper.books import OddsAPIError
+
+        return OddsAPIError(401)
+
+    async def fetch(self, start, end):
+        self.calls.append((start, end))
+        raise self._error()
+
+    async def fetch_betonline(self, start, end):
+        self.betonline_calls += 1
+        raise self._error()
+
+
+def test_a_failed_book_check_waits_like_a_missing_game_and_logs_one_line(tmp_path: Path, caplog) -> None:
+    now = datetime.now(UTC)
+    bot = bait_bot(tmp_path, now)
+    bot.books.initialize()
+    bot._bot = SimpleNamespace(send_message=AsyncMock())
+    bot.odds = RejectingOdds()
+    caplog.set_level("WARNING")
+    asyncio.run(bot.check_books())  # no exception escapes to the job
+    rows = bot.books.all()
+    assert {row["status"] for row in rows} == {"pending"}
+    assert all(row["next_attempt_at"] for row in rows)
+    asyncio.run(bot.check_books())
+    assert len(bot.odds.calls) == 1  # the next read waits 5 minutes, not one tick
+    records = [r for r in caplog.records if r.levelno >= 30]
+    assert len(records) == 1 and records[0].exc_info is None
+    assert "HTTP 401" in records[0].getMessage()
+
+
+def test_a_failed_betonline_read_backs_off_and_logs_one_line(tmp_path: Path, caplog, monkeypatch) -> None:
+    import decision_helper.bot as bot_module
+
+    clock = [datetime.now(UTC)]
+    monkeypatch.setattr(bot_module, "utc_now", lambda: clock[0])
+    bot = bait_bot(tmp_path, clock[0])
+    bot.odds = RejectingOdds()
+    caplog.set_level("WARNING")
+
+    asyncio.run(bot.refresh_betonline())  # no exception escapes to the job
+    asyncio.run(bot.refresh_betonline())  # a minute later on the job's clock
+    assert bot.odds.betonline_calls == 1
+    records = [r for r in caplog.records if r.levelno >= 30]
+    assert len(records) == 1 and records[0].exc_info is None
+    assert "HTTP 401" in records[0].getMessage()
+
+    # Waits grow while it keeps failing: 5 minutes, then 10.
+    clock[0] += timedelta(minutes=5)
+    asyncio.run(bot.refresh_betonline())
+    assert bot.odds.betonline_calls == 2
+    clock[0] += timedelta(minutes=9)
+    asyncio.run(bot.refresh_betonline())
+    assert bot.odds.betonline_calls == 2
+    clock[0] += timedelta(minutes=1)
+    asyncio.run(bot.refresh_betonline())
+    assert bot.odds.betonline_calls == 3
+
+    # Once a read succeeds it is saved and the next failure starts over at 5.
+    async def fetch_betonline(start, end):
+        bot.odds.betonline_calls += 1
+        return []
+
+    bot.odds.fetch_betonline = fetch_betonline
+    clock[0] += timedelta(minutes=20)
+    asyncio.run(bot.refresh_betonline())
+    assert bot.odds.betonline_calls == 4
+    assert bot._betonline is not None and bot._betonline[0] == clock[0]
+
+
 def test_without_a_key_nothing_is_called(tmp_path: Path) -> None:
     bot = bait_bot(tmp_path, datetime.now(UTC))
     bot.books.initialize()

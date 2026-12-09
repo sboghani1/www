@@ -68,10 +68,13 @@ from .guesses import (
 )
 from .outbox import SEND_GAP, Outbox
 from .books import (
+    ODDS_READ_ERRORS,
+    RETRY_EVERY,
     parse_betonline,
     SCHEDULE_EVERY,
     BookStore,
     OddsClient,
+    describe_odds_error,
     format_book_stats,
     format_divergence,
     match_game,
@@ -111,6 +114,10 @@ HISTORIC_LINES_AFTER = timedelta(minutes=10)
 PACIFIC = ZoneInfo("America/Los_Angeles")
 # The bait board's BetOnline fallback is read twice a day (Pacific).
 BETONLINE_TIMES = (time(0, 0), time(15, 0), time(20, 0))
+# A failed BetOnline read (a rejected key, an outage) is retried after 5
+# minutes, then 10, 20, ... up to an hour, instead of on every job tick.
+BETONLINE_RETRY_FIRST = timedelta(minutes=5)
+BETONLINE_RETRY_MAX = timedelta(hours=1)
 # Bait messages wait out the night (Pacific); what changed is sent together
 # when quiet hours end.
 BAIT_DAYS = 3  # today and the next two days (ET) on /bait and in 🆕 messages
@@ -652,6 +659,8 @@ class DecisionBot:
         self._books_scheduled_at: datetime | None = None
         self._new_bait_at: datetime | None = None
         self._betonline: tuple[datetime, list[MarketEvent]] | None = None
+        self._betonline_retry_at: datetime | None = None
+        self._betonline_wait: timedelta | None = None
         self.quiet_hours = True  # tests turn this off to ignore the clock
 
     def authorized(self, handler: Handler) -> Handler:
@@ -1609,7 +1618,24 @@ class DecisionBot:
             self._betonline = self._load_betonline()
         if self._betonline is not None and self._betonline[0] >= betonline_slot(now):
             return
-        payload = await self.odds.fetch_betonline(now, now + timedelta(days=BAIT_DAYS))
+        if self._betonline_retry_at is not None and now < self._betonline_retry_at:
+            return
+        try:
+            payload = await self.odds.fetch_betonline(now, now + timedelta(days=BAIT_DAYS))
+        except ODDS_READ_ERRORS as error:
+            self._betonline_wait = (
+                min(self._betonline_wait * 2, BETONLINE_RETRY_MAX)
+                if self._betonline_wait
+                else BETONLINE_RETRY_FIRST
+            )
+            self._betonline_retry_at = now + self._betonline_wait
+            log.warning(
+                "BetOnline fallback read failed (%s); next try in %d minutes",
+                describe_odds_error(error),
+                self._betonline_wait.total_seconds() // 60,
+            )
+            return
+        self._betonline_retry_at = self._betonline_wait = None
         self._betonline_path.write_text(
             json.dumps({"fetched_at": timestamp(now), "payload": payload}),
             encoding="utf-8",
@@ -2291,7 +2317,20 @@ class DecisionBot:
         if not due:
             return
         latest = max(parse_timestamp(row["commence_time"]) for row in due)
-        games = await self.odds.fetch(now, latest + timedelta(minutes=30))
+        try:
+            games = await self.odds.fetch(now, latest + timedelta(minutes=30))
+        except ODDS_READ_ERRORS as error:
+            # Like a game the books haven't listed: try again in 5 minutes
+            # (until tip), not on every job tick.
+            for row in due:
+                self.books.retry_later(row["event_id"])
+            log.warning(
+                "Odds API book check failed (%s); %d game(s) retry in %d minutes",
+                describe_odds_error(error),
+                len(due),
+                RETRY_EVERY.total_seconds() // 60,
+            )
+            return
         for row in due:
             game = match_game(row, games)
             if game is None or "BetOnline" not in game.lines:

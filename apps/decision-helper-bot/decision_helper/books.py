@@ -178,6 +178,25 @@ def divergence(game: BookGame) -> dict[str, Any] | None:
     }
 
 
+class OddsAPIError(RuntimeError):
+    """The Odds API answered with an error status: a rejected key, an
+    exhausted quota or an outage. Callers wait and try again later."""
+
+    def __init__(self, status_code: int) -> None:
+        super().__init__(f"Odds API returned HTTP {status_code}")
+        self.status_code = status_code
+
+
+# What a failed Odds API read raises: an error status or a network failure.
+ODDS_READ_ERRORS = (OddsAPIError, httpx.HTTPError)
+
+
+def describe_odds_error(error: Exception) -> str:
+    if isinstance(error, OddsAPIError):
+        return f"HTTP {error.status_code}"
+    return type(error).__name__
+
+
 class OddsClient:
     def __init__(self, api_key: str, *, client: httpx.AsyncClient | None = None) -> None:
         self.api_key = api_key
@@ -202,7 +221,7 @@ class OddsClient:
             },
         )
         if not 200 <= response.status_code < 300:
-            raise RuntimeError(f"Odds API returned HTTP {response.status_code}")
+            raise OddsAPIError(response.status_code)
         log.info(
             "Odds API book check: %s credit(s), %s left",
             response.headers.get("x-requests-last"),
@@ -226,7 +245,7 @@ class OddsClient:
             },
         )
         if not 200 <= response.status_code < 300:
-            raise RuntimeError(f"Odds API returned HTTP {response.status_code}")
+            raise OddsAPIError(response.status_code)
         log.info(
             "Odds API BetOnline fallback: %s credit(s), %s left",
             response.headers.get("x-requests-last"),

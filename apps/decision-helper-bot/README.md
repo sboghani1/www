@@ -185,7 +185,9 @@ receptionist's Opus agent, not with API billing:
    midnight, 3 PM and 8 PM Pacific (Odds API, `spreads,h2h`: 2 credits per
    read; BetOnline posts next-day lines between 3 PM and midnight),
    saved to `betonline-fallback.json` in the state dir so a restart reuses
-   it, and read right away if the latest slot was missed. Taps and boards
+   it, and read right away if the latest slot was missed. A failed read
+   (a rejected key, an outage) logs one warning line and is retried after
+   5 minutes, then 10, 20, ... up to hourly. Taps and boards
    never read it. Each
    bait row keeps the `book` its number came from; confirmations say
    `@ Bovada` or `@ BetOnline`, a BetOnline number keeps `@ BetOnline`
@@ -304,7 +306,8 @@ receptionist's Opus agent, not with API billing:
     call (`bookmakers=betonlineag,bovada,hardrockbet`, spreads only: 1
     credit, and a call that returns no games is free) snapshots all three
     books into `book_checks`. Games tipping together share a call; a game the
-    books have pulled is retried every 5 minutes until tip. A divergence is
+    books have pulled, or a call that fails (one warning line), is retried
+    every 5 minutes until tip. A divergence is
     BetOnline's spread a full point or more off Bovada or Hard Rock with the
     juice on that side within 2.5 points of implied probability (about 10
     cents). A bigger juice gap can make a different number the same price, so
