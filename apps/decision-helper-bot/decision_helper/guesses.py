@@ -17,7 +17,7 @@ from typing import Any
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
-from .bait import side_quote
+from .bait import describe_bait, side_quote
 from .models import MarketEvent, parse_timestamp, timestamp
 from .store import DecisionStore
 
@@ -124,6 +124,13 @@ class GuessStore:
                 row["name"]
                 for row in connection.execute("PRAGMA table_info(spread_guesses)")
             }
+            if "source" not in columns:
+                # 'watch': a revealed game you didn't bait; 'bait': a line
+                # alert on a game you baited.
+                connection.execute(
+                    "ALTER TABLE spread_guesses ADD COLUMN source TEXT NOT NULL "
+                    "DEFAULT 'watch'"
+                )
             if "misclick" not in columns:
                 # 1: the answer was switched as a misclick after the result
                 # was shown (kept visible in stats).
@@ -198,8 +205,17 @@ class GuessStore:
             )
             connection.commit()
 
+    def open_question(self, event_id: str) -> dict[str, Any] | None:
+        with self.store.connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM spread_guesses WHERE event_id=? AND status='open' "
+                "ORDER BY prompted_at DESC LIMIT 1",
+                (event_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
     def open_guess(
-        self, watch: dict[str, Any], new_line: float, now: datetime
+        self, watch: dict[str, Any], new_line: float, now: datetime, source: str = "watch"
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """A new question; returns it and the open ones it replaces."""
         with self.store.connect() as connection:
@@ -220,8 +236,8 @@ class GuessStore:
             connection.execute(
                 """
                 INSERT INTO spread_guesses (id, event_id, commence_time, away_team,
-                    home_team, team, prev_line, new_line, prompted_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    home_team, team, prev_line, new_line, prompted_at, source)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     guess_id,
@@ -233,6 +249,7 @@ class GuessStore:
                     watch["seen_line"],
                     new_line,
                     timestamp(now),
+                    source,
                 ),
             )
             row = connection.execute(
@@ -418,6 +435,23 @@ def format_last_chance(
     )
 
 
+def format_bait_question(
+    row: dict[str, Any], last: dict[str, Any], label: str, eastern
+) -> str:
+    """A line alert on a baited game, asked as a guess: the number you
+    last saw, not the new one."""
+    verb = "took" if last["action"] == "take" else "passed on"
+    when = parse_timestamp(last["created_at"]).astimezone(eastern)
+    text = (
+        f"⏰ {label}: your bait's line moved.\n"
+        f"🔄 {row['away_team']} @ {row['home_team']}\n"
+        f"You {verb} {describe_bait(last)} at {when:%-I:%M %p} ET."
+    )
+    if row["prev_line"] != (last["line"] or 0):
+        text += f" Last you saw: {_number(row['team'], row['prev_line'])}."
+    return text + " Which way did it move?"
+
+
 def format_guess_stats(rows: list[dict[str, Any]]) -> list[str]:
     if not rows:
         return []
@@ -441,4 +475,8 @@ def format_guess_stats(rows: list[dict[str, Any]]) -> list[str]:
     ]
     for kind, counts in sorted(by_kind.items()):
         lines.append(f"• when the {kind}: {counts[1]}-{counts[0]}")
+    for source, label in (("bait", "on games you baited"), ("watch", "on games you didn't bait")):
+        counts = Counter(row["correct"] for row in rows if row.get("source", "watch") == source)
+        if counts:
+            lines.append(f"• {label}: {counts[1]}-{counts[0]}")
     return lines

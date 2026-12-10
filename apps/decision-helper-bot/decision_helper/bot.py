@@ -30,6 +30,8 @@ from telegram.ext import (
 )
 
 from .bait import (
+    ALERT_MOVE,
+    spread_point,
     book_of,
     encode_line,
     format_new_bait,
@@ -60,6 +62,7 @@ from .guesses import (
     format_answer,
     format_guess_stats,
     format_last_chance,
+    format_bait_question,
     format_question,
     misclick_button,
     question_keyboard,
@@ -2097,16 +2100,7 @@ class DecisionBot:
                 continue
             row, replaced = self.guesses.open_guess(watch, current, now)
             self.guesses.reschedule(event_id, now)
-            for old in replaced:
-                if old["telegram_message_id"]:
-                    try:
-                        await self._bot.edit_message_text(
-                            "🔮 That line moved again; answer the newer question below.",
-                            chat_id=self.config.allowed_user_id,
-                            message_id=old["telegram_message_id"],
-                        )
-                    except TelegramError as error:
-                        log.info("Old guess not edited: %s", error)
+            await self._retire_questions(replaced)
             await self._notify(
                 format_question(row, EASTERN),
                 question_keyboard(row),
@@ -2115,6 +2109,19 @@ class DecisionBot:
                 kind="guess",
                 ref=row["id"],
             )
+
+    async def _retire_questions(self, replaced: list[dict[str, Any]]) -> None:
+        """Point sent, unanswered questions at the newer one."""
+        for old in replaced:
+            if old["telegram_message_id"]:
+                try:
+                    await self._bot.edit_message_text(
+                        "🔮 That line moved again; answer the newer question below.",
+                        chat_id=self.config.allowed_user_id,
+                        message_id=old["telegram_message_id"],
+                    )
+                except TelegramError as error:
+                    log.info("Old guess not edited: %s", error)
 
     async def guess_answer(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
@@ -2145,7 +2152,8 @@ class DecisionBot:
             log.warning("Bait lines failed: %s", error)
             event = None
         now_line = spread_for(event, row["team"]) if event is not None else None
-        self.guesses.saw(row["event_id"], row["new_line"] if now_line is None else now_line, now)
+        if row.get("source") != "bait":
+            self.guesses.saw(row["event_id"], row["new_line"] if now_line is None else now_line, now)
         await self._show_guess_result(query, row, event, now_line, now)
 
     @staticmethod
@@ -2163,12 +2171,12 @@ class DecisionBot:
     ) -> None:
         text = format_answer(row, now_line)
         rows = []
-        if (
-            event is not None
-            and parse_timestamp(event.commence_time) > now
-            and has_line(event)
-            and not self.baits.game_history(event.id)
-        ):
+        history = self.baits.game_history(event.id) if event is not None else []
+        open_game = event is not None and parse_timestamp(event.commence_time) > now
+        if row.get("source") == "bait" and open_game and history:
+            text += "\nStill tempting? Tap a side to take the bait again, or pass."
+            rows.extend(latest_keyboard(event, history[-1]).inline_keyboard)
+        elif open_game and has_line(event) and not history:
             text += "\nTake the bait?"
             rows.append(side_buttons(event, "baitre"))
         if (fix := misclick_button(row, now)) is not None:
@@ -2482,14 +2490,40 @@ class DecisionBot:
             if moved is None:
                 self.baits.checked(watch["event_id"])
                 continue
-            text, _ = format_latest(event, history, EASTERN)
+            # Asked as a guess, graded from the last number you actually saw:
+            # an unanswered question's hidden number doesn't count as seen.
             self.baits.checked(watch["event_id"], alert_line=moved)
+            pending = self.guesses.open_question(event.id)
+            seen = (
+                pending["prev_line"]
+                if pending is not None and pending["source"] == "bait"
+                else watch["alert_line"]
+                if watch["alert_line"] is not None
+                else spread_point(last["pick_type"], last["line"])
+            )
+            if abs(moved - seen) < ALERT_MOVE:
+                continue  # back near the number you saw; the open question stands
+            row, replaced = self.guesses.open_guess(
+                {
+                    "event_id": event.id,
+                    "commence_time": event.commence_time,
+                    "away_team": event.away_team,
+                    "home_team": event.home_team,
+                    "team": last["selection"],
+                    "seen_line": seen,
+                },
+                moved,
+                now,
+                source="bait",
+            )
+            await self._retire_questions(replaced)
             await self._notify(
-                f"⏰ {check_label(event.commence_time, now)}: your bait's line "
-                f"moved.\n{text}",
-                latest_keyboard(event, last),
+                format_bait_question(row, last, check_label(event.commence_time, now), EASTERN),
+                question_keyboard(row),
                 commence_time=event.commence_time,
-                key=f"alert:{event.id}",
+                key=f"guess:{event.id}",
+                kind="guess",
+                ref=row["id"],
             )
 
     def _bait_text(

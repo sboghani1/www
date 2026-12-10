@@ -333,17 +333,29 @@ def test_scheduled_checks_alert_on_a_full_point_move_since_you_last_saw_it(tmp_p
 
     run_check(-6)  # half a point: no alert
     bot._bot.send_message.assert_not_awaited()
-    run_check(-6.5)  # a full point
+    run_check(-6.5)  # a full point: asked as a guess, the new number hidden
     chat_id, text = bot._bot.send_message.await_args.args
     assert chat_id == 1
     assert "before tip: your bait's line moved" in text
-    assert "you took Celtics -5.5 (-110)" in text and "now Celtics -6.5 (-110)" in text
-    assert "🙅 Not tempted anymore" in buttons(bot._bot.send_message.await_args.kwargs["reply_markup"])
+    assert "You took Celtics -5.5 (-110) at " in text and text.endswith("Which way did it move?")
+    assert "-6.5" not in text
+    assert buttons(bot._bot.send_message.await_args.kwargs["reply_markup"]).keys() == {"🔼 Toward Celtics", "🔽 Toward Lakers"}
     assert bot.baits.watch("nba-a")["alert_line"] == -6.5
     run_check(-7)  # half a point past the alert: no repeat
     assert bot._bot.send_message.await_count == 1
-    run_check(-7.5)
+    run_check(-7.5)  # moved again before an answer: graded from -5.5, the number you saw
     assert bot._bot.send_message.await_count == 2
+    question = bot._bot.send_message.await_args
+    assert "Last you saw" not in question.args[1]
+    query = tap(bot, bot.guess_answer, buttons(question.kwargs["reply_markup"])["🔼 Toward Celtics"], chat)
+    result = query.edit_message_text.await_args
+    assert "you guessed toward Celtics, ✅ right. Celtics -5.5 → -7.5 (toward Celtics)." in result.args[0]
+    assert "Still tempting?" in result.args[0]
+    after = buttons(result.kwargs["reply_markup"])
+    assert {"🎣 Celtics -7.5", "🎣 Lakers +7.5", "🙅 Not tempted anymore"} <= after.keys()
+    with bot.store.connect() as connection:
+        stored = connection.execute("SELECT source, prev_line, new_line, guess, correct FROM spread_guesses WHERE status='answered'").fetchall()
+    assert [tuple(row) for row in stored] == [("bait", -5.5, -7.5, "toward", 1)]
     # Taking the bait again makes its number the new baseline.
     tap(bot, bot.bait_take, "baitre:a:-7.5:nba-a", chat)
     assert bot.baits.watch("nba-a")["alert_line"] is None

@@ -223,6 +223,11 @@ receptionist's Opus agent, not with API billing:
    least a full point from the last number you saw (your last tap, or the
    last alert), Bell sends the same Latest line prompt unasked. Smaller moves
    and juice changes stay quiet, and a new tap resets the baseline.
+   The alert is asked as a guess first (🔼/🔽 which way did it move?) with
+   the new number hidden; the answer shows ✅/❌, both numbers, and the
+   take-again / 🙅 buttons, and is stored in `spread_guesses` with
+   `source='bait'` (graded from the last number you saw, so a question
+   replaced before you answered doesn't count its hidden number as seen).
    **New bait:** when an NBA game in the next three ET days (today and the
    two after; `/bait` shows the same days) gets its
    first line (Bovada, or BetOnline before Bovada posts), Bell announces it
