@@ -905,7 +905,7 @@ def format_board(
     revealed: set[str] | None = None,
 ) -> str:
     lines = [
-        "🎣 NBA lines (Bovada; BetOnline where Bovada hasn't posted yet). "
+        "🎣 NBA lines (Bovada). "
         "Tap the side that looks too easy to pass up:"
     ]
     today = now.astimezone(eastern).date()

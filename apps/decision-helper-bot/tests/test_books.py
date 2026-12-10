@@ -360,3 +360,24 @@ def test_a_game_bovada_pulled_stays_off_the_board_instead_of_using_betonline(tmp
     bot._bot.send_message.assert_not_awaited()  # no alert on a stale number
     tap(bot, bot.bait_latest, "baitline:nba-a", chat)
     assert "⏸ Off the board right now" in chat.sent[-1].text
+
+
+def test_without_a_key_a_saved_betonline_read_is_not_used(tmp_path: Path) -> None:
+    from decision_helper.books import parse_betonline
+    from decision_helper.models import MarketEvent
+    from test_bait import buttons, nba_slate
+
+    now = datetime.now(UTC)
+    bot = bait_bot(tmp_path, now)
+    bot.lines.events = []
+    bot.espn.started = [MarketEvent(**{**nba_slate(now)[0].__dict__, "markets": {}})]
+    bot._betonline = (now, parse_betonline([{
+        "id": "odds-1", "commence_time": timestamp(now + timedelta(hours=1, minutes=10)),
+        "away_team": "Boston Celtics", "home_team": "Los Angeles Lakers",
+        "bookmakers": [{"key": "betonlineag", "markets": [{"key": "spreads", "outcomes": [
+            {"name": "Boston Celtics", "point": -7, "price": -105},
+            {"name": "Los Angeles Lakers", "point": 7, "price": -115}]}]}]}]))
+    assert bot.odds is None  # Bovada only
+    board = show_board(bot, Chat())
+    assert "Boston Celtics @ Los Angeles Lakers: no line yet" in board.text and "BetOnline" not in board.text
+    assert buttons(board.reply_markup) == {}

@@ -1660,6 +1660,8 @@ class DecisionBot:
             and not event.book
             and parse_timestamp(event.commence_time) > now
         }
+        if self.odds is None:
+            return events  # Bovada only: no key, so no BetOnline (not even a saved read)
         if self._betonline is None:
             self._betonline = self._load_betonline()
         if not missing or self._betonline is None:

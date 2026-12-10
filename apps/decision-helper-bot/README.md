@@ -228,6 +228,11 @@ receptionist's Opus agent, not with API billing:
    take-again / 🙅 buttons, and is stored in `spread_guesses` with
    `source='bait'` (graded from the last number you saw, so a question
    replaced before you answered doesn't count its hidden number as seen).
+   **Bovada only since 2026-12-09:** the Odds API key expired, so the
+   BetOnline fallback and the BetOnline/Bovada/Hard Rock check below are off
+   (the installer removes `DECISION_HELPER_ODDS_API_KEY`; Bell ignores any
+   saved BetOnline read without a key). Unposted games show "no line yet"
+   until Bovada posts them.
    **New bait:** when an NBA game in the next three ET days (today and the
    two after; `/bait` shows the same days) gets its
    first line (Bovada, or BetOnline before Bovada posts), Bell announces it
@@ -305,7 +310,8 @@ receptionist's Opus agent, not with API billing:
    take) graded by where each stood, and whether both were with you, both
    against you, or split.
 
-10. **BetOnline vs Bovada and Hard Rock (1h before tip).** With the bait
+10. **BetOnline vs Bovada and Hard Rock (1h before tip; off since 2026-12-09,
+    no Odds API key).** With the bait
     board's BetOnline fallback (8), Bell's only Odds API use, testing whether BetOnline points at the winning side when it
     disagrees with recreational books. 60 minutes before every NBA tip, one
     call (`bookmakers=betonlineag,bovada,hardrockbet`, spreads only: 1

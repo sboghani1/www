@@ -85,11 +85,9 @@ calls on the receptionist-agent subscription login, and grades them with ESPN.
 Input notes get a confirmation only. Reviews are stored silently. `/games`
 gives Bell's opinion on a selected game.
 Lines are read from telegram-channel-forwarder's `nfl_games` / `nba_games`
-Sheet tabs (Bovada since 2026-10-27). Bell's only Odds API uses are a
-BetOnline/Bovada/Hard Rock snapshot 60 minutes before each NBA tip and a
-BetOnline fallback for bait-board games Bovada hasn't posted (read at midnight,
-3 PM and 8 PM Pacific)
-(see its README); nothing else spends credits.
+Sheet tabs (Bovada since 2026-10-27). Bell uses Bovada only: its Odds API
+features (BetOnline fallback, BetOnline/Bovada/Hard Rock check) are off since
+the key expired on 2026-12-09, and nothing spends credits.
 
 Run its tests before committing:
 
