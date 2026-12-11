@@ -332,3 +332,76 @@ def test_download_fails_other_errors_at_once_and_caps_bot_check_waits(
             runner.download("https://example.test/v", tmp_path)
     assert sum(sleeps) <= nba_channel.BOT_CHECK_BUDGET
     assert sleeps[: len(nba_channel.BOT_CHECK_WAITS)] == list(nba_channel.BOT_CHECK_WAITS)
+
+
+HUMAN_CHECK = (
+    "Unable to download YouTube audio: ERROR: [youtube] abc: Sign in to "
+    "confirm you're human. Use --cookies for the authentication."
+)
+
+
+def test_bot_check_covers_each_wording_of_youtubes_sign_in_refusal() -> None:
+    from nfl_audio_parser import nba_channel
+
+    assert nba_channel.is_bot_check(BOT_CHECK)
+    assert nba_channel.is_bot_check(HUMAN_CHECK)
+    assert nba_channel.is_bot_check(HUMAN_CHECK.replace("'", "’"))
+    # Age-gated and members-only videos are the video's own limits.
+    assert not nba_channel.is_bot_check(
+        "ERROR: [youtube] abc: Sign in to confirm your age. This video may be "
+        "inappropriate for some users."
+    )
+    assert not nba_channel.is_bot_check("ERROR: [youtube] abc: Join this channel")
+
+
+def test_download_waits_out_the_human_wording_of_the_bot_check(
+    tmp_path, monkeypatch
+) -> None:
+    from nfl_audio_parser import nba_channel
+
+    answers = [RuntimeError(HUMAN_CHECK), "ok"]
+
+    def download_audio(url, directory, proxy):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return (directory / "source.m4a", datetime(2026, 12, 5, tzinfo=UTC), 400.0)
+
+    monkeypatch.setattr(nba_channel, "download_audio", download_audio)
+    sleeps: list[float] = []
+    path, _, _ = _runner(tmp_path, sleeps).download("https://example.test/v", tmp_path)
+
+    assert path.name == "source.m4a"
+    assert sleeps == [nba_channel.BOT_CHECK_WAITS[0]]
+
+
+def test_a_bot_check_failure_does_not_use_up_the_videos_attempts(
+    tmp_path, monkeypatch
+) -> None:
+    from nfl_audio_parser import nba_channel
+
+    def blocked(url, directory, proxy):
+        raise RuntimeError(HUMAN_CHECK)
+
+    def refused(url, directory, proxy):
+        raise RuntimeError("Unable to download YouTube audio: HTTP Error 404")
+
+    candidate = nba_channel.Candidate(
+        url="https://example.test/v",
+        reference_hash="h",
+        title="t",
+        title_date=date(2026, 12, 11),
+        pickers=("a",),
+        program_name="p",
+    )
+    runner = _runner(tmp_path, [])
+    runner.bot_check_wait_left = 0  # a lasting block: fail without waiting
+
+    monkeypatch.setattr(nba_channel, "download_audio", blocked)
+    for _ in range(nba_channel.MAX_ATTEMPTS):
+        assert runner.process(candidate)["status"] == "failed"
+    assert runner.state["h"]["attempts"] == 0
+
+    monkeypatch.setattr(nba_channel, "download_audio", refused)
+    runner.process(candidate)
+    assert runner.state["h"]["attempts"] == 1

@@ -72,10 +72,11 @@ MAX_ATTEMPTS = 3
 # shorter than this share of the reported length fails and is retried.
 MIN_AUDIO_SHARE = 0.95
 # YouTube now and then answers the shared proxy address with its bot check
-# ("Sign in to confirm you're not a bot") for a few minutes; each time it
-# lifted within about 20 minutes, while a failed run waited hours for the next
-# timer and used up one of the video's attempts. A run waits it out with these
-# pauses, capped per run so a lasting block still fails the run.
+# ("Sign in to confirm you're not a bot", or "...you're human") for a few
+# minutes; each time it lifted within about 20 minutes, while a failed run
+# waited hours for the next timer. A run waits it out with these pauses,
+# capped per run so a lasting block still fails the run. A bot check says
+# nothing about the video, so it never uses up one of the video's attempts.
 BOT_CHECK_WAITS = (60, 120, 300, 600, 900)
 BOT_CHECK_BUDGET = 2400  # seconds of waiting per run, across all videos
 PRIVATE_AVAILABILITY = {"subscriber_only", "premium_only", "needs_auth"}
@@ -254,9 +255,11 @@ def download_audio(
 
 
 def is_bot_check(message: str) -> bool:
-    """YouTube's "confirm you're not a bot" refusal (an address block, not
-    the video's fault)."""
-    return "not a bot" in message.casefold()
+    """YouTube's "confirm you're not a bot" / "confirm you're human" refusal
+    (an address block, not the video's fault). "Confirm your age" is the
+    video's own age gate and is not one."""
+    text = message.casefold().replace("\u2019", "'")
+    return "not a bot" in text or "confirm you're" in text
 
 
 def check_complete(duration: float, reported: float | None) -> None:
@@ -778,13 +781,20 @@ class Runner:
         if not self.dry_run:
             write_json_atomic(self.state_path, self.state)
 
-    def mark(self, candidate: Candidate, status: str, **details: Any) -> None:
+    def mark(
+        self,
+        candidate: Candidate,
+        status: str,
+        spend_attempt: bool = True,
+        **details: Any,
+    ) -> None:
         previous = self.state.get(candidate.reference_hash, {})
         self.state[candidate.reference_hash] = {
             "slate_date": candidate.title_date.isoformat(),
             "program_name": candidate.program_name,
             "status": status,
-            "attempts": previous.get("attempts", 0) + (status == "failed"),
+            "attempts": previous.get("attempts", 0)
+            + (status == "failed" and spend_attempt),
             "updated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             **details,
         }
@@ -881,7 +891,12 @@ class Runner:
             message = str(error)
             if self.proxy:
                 message = message.replace(self.proxy, "<proxy>")
-            self.mark(candidate, "failed", error=message[-500:])
+            self.mark(
+                candidate,
+                "failed",
+                spend_attempt=not is_bot_check(message),
+                error=message[-500:],
+            )
             return {"status": "failed", "error": message[-500:]}
         finally:
             if transcript_id:
