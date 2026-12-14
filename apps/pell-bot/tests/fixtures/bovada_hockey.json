@@ -1,0 +1,800 @@
+[
+ {
+  "path": [
+   {
+    "id": "23142",
+    "link": "/hockey/nhl",
+    "description": "NHL",
+    "type": "LEAGUE",
+    "sportCode": "HCKY",
+    "order": 1,
+    "leaf": true,
+    "current": false
+   },
+   {
+    "id": "2100",
+    "link": "/hockey",
+    "description": "Hockey",
+    "type": "SPORT",
+    "sportCode": "HCKY",
+    "order": 2,
+    "leaf": false,
+    "current": true
+   }
+  ],
+  "events": [
+   {
+    "id": "34878597",
+    "description": "Florida Panthers @ Philadelphia Flyers",
+    "type": "GAMEEVENT",
+    "link": "/hockey/nhl/florida-panthers-philadelphia-flyers-202612141900",
+    "status": "U",
+    "sport": "HCKY",
+    "startTime": 1797292800000,
+    "live": false,
+    "awayTeamFirst": true,
+    "denySameGame": "NO",
+    "teaserAllowed": true,
+    "competitionId": "23142",
+    "notes": "",
+    "numMarkets": 182,
+    "lastModified": 1797286426801,
+    "competitors": [
+     {
+      "id": "34878597-16410862",
+      "name": "Philadelphia Flyers",
+      "home": true,
+      "shortName": "Flyers"
+     },
+     {
+      "id": "34878597-16410864",
+      "name": "Florida Panthers",
+      "home": false,
+      "shortName": "Panthers"
+     }
+    ],
+    "displayGroups": [
+     {
+      "id": "100-128",
+      "description": "Game Lines",
+      "defaultType": true,
+      "alternateType": false,
+      "markets": [
+       {
+        "id": "552688239",
+        "descriptionKey": "Main Dynamic Asian Puck Line",
+        "description": "Puck Line",
+        "key": "2W-HCAP",
+        "marketTypeId": "120744",
+        "status": "O",
+        "singleOnly": false,
+        "notes": "",
+        "period": {
+         "id": "1191",
+         "description": "Game",
+         "abbreviation": "G",
+         "live": false,
+         "main": true
+        },
+        "availableSGP": true,
+        "outcomes": [
+         {
+          "id": "2507648781",
+          "description": "Florida Panthers",
+          "status": "O",
+          "type": "A",
+          "competitorId": "34878597-16410864",
+          "price": {
+           "id": "42464647694",
+           "handicap": "-1.5",
+           "american": "+205",
+           "decimal": "3.050",
+           "fractional": "41/20"
+          }
+         },
+         {
+          "id": "2507648782",
+          "description": "Philadelphia Flyers",
+          "status": "O",
+          "type": "H",
+          "competitorId": "34878597-16410862",
+          "price": {
+           "id": "42464647695",
+           "handicap": "1.5",
+           "american": "-245",
+           "decimal": "1.408163",
+           "fractional": "20/49"
+          }
+         }
+        ]
+       },
+       {
+        "id": "552687426",
+        "descriptionKey": "Head To Head",
+        "description": "Moneyline",
+        "key": "2W-12",
+        "marketTypeId": "372",
+        "status": "O",
+        "singleOnly": false,
+        "notes": "",
+        "period": {
+         "id": "1191",
+         "description": "Game",
+         "abbreviation": "G",
+         "live": false,
+         "main": true
+        },
+        "availableSGP": true,
+        "outcomes": [
+         {
+          "id": "2507645913",
+          "description": "Florida Panthers",
+          "status": "O",
+          "type": "A",
+          "competitorId": "34878597-16410864",
+          "price": {
+           "id": "42470566426",
+           "american": "-120",
+           "decimal": "1.833333",
+           "fractional": "5/6"
+          }
+         },
+         {
+          "id": "2507645915",
+          "description": "Philadelphia Flyers",
+          "status": "O",
+          "type": "H",
+          "competitorId": "34878597-16410862",
+          "price": {
+           "id": "42470566425",
+           "american": "EVEN",
+           "decimal": "2.00",
+           "fractional": "1/1"
+          }
+         }
+        ]
+       },
+       {
+        "id": "552688235",
+        "descriptionKey": "Main Dynamic Over/Under",
+        "description": "Total",
+        "key": "2W-OU",
+        "marketTypeId": "120743",
+        "status": "O",
+        "singleOnly": false,
+        "notes": "",
+        "period": {
+         "id": "1191",
+         "description": "Game",
+         "abbreviation": "G",
+         "live": false,
+         "main": true
+        },
+        "availableSGP": true,
+        "outcomes": [
+         {
+          "id": "2507645917",
+          "description": "Over",
+          "status": "O",
+          "type": "O",
+          "price": {
+           "id": "42469767539",
+           "handicap": "5.5",
+           "american": "-125",
+           "decimal": "1.800",
+           "fractional": "4/5"
+          }
+         },
+         {
+          "id": "2507648779",
+          "description": "Under",
+          "status": "O",
+          "type": "U",
+          "price": {
+           "id": "42469767540",
+           "handicap": "5.5",
+           "american": "+105",
+           "decimal": "2.050",
+           "fractional": "21/20"
+          }
+         }
+        ]
+       }
+      ],
+      "order": 1
+     }
+    ],
+    "availableSGP": true,
+    "hasStreaming": false
+   },
+   {
+    "id": "34877026",
+    "description": "Edmonton Oilers @ Montreal Canadiens",
+    "type": "GAMEEVENT",
+    "link": "/hockey/nhl/edmonton-oilers-montreal-canadiens-202612141930",
+    "status": "U",
+    "sport": "HCKY",
+    "startTime": 1797294600000,
+    "live": false,
+    "awayTeamFirst": true,
+    "denySameGame": "NO",
+    "teaserAllowed": true,
+    "competitionId": "23142",
+    "notes": "",
+    "numMarkets": 189,
+    "lastModified": 1797286427111,
+    "competitors": [
+     {
+      "id": "34877026-16411048",
+      "name": "Montreal Canadiens",
+      "home": true,
+      "shortName": "Canadiens"
+     },
+     {
+      "id": "34877026-16411155",
+      "name": "Edmonton Oilers",
+      "home": false,
+      "shortName": "Oilers"
+     }
+    ],
+    "displayGroups": [
+     {
+      "id": "100-128",
+      "description": "Game Lines",
+      "defaultType": true,
+      "alternateType": false,
+      "markets": [
+       {
+        "id": "552687435",
+        "descriptionKey": "Main Dynamic Asian Puck Line",
+        "description": "Puck Line",
+        "key": "2W-HCAP",
+        "marketTypeId": "120744",
+        "status": "O",
+        "singleOnly": false,
+        "notes": "",
+        "period": {
+         "id": "1191",
+         "description": "Game",
+         "abbreviation": "G",
+         "live": false,
+         "main": true
+        },
+        "availableSGP": true,
+        "outcomes": [
+         {
+          "id": "2507648815",
+          "description": "Edmonton Oilers",
+          "status": "O",
+          "type": "A",
+          "competitorId": "34877026-16411155",
+          "price": {
+           "id": "42470909459",
+           "handicap": "1.5",
+           "american": "-270",
+           "decimal": "1.370",
+           "fractional": "10/27"
+          }
+         },
+         {
+          "id": "2507645926",
+          "description": "Montreal Canadiens",
+          "status": "O",
+          "type": "H",
+          "competitorId": "34877026-16411048",
+          "price": {
+           "id": "42470909460",
+           "handicap": "-1.5",
+           "american": "+220",
+           "decimal": "3.200",
+           "fractional": "11/5"
+          }
+         }
+        ]
+       },
+       {
+        "id": "552687809",
+        "descriptionKey": "Head To Head",
+        "description": "Moneyline",
+        "key": "2W-12",
+        "marketTypeId": "372",
+        "status": "O",
+        "singleOnly": false,
+        "notes": "",
+        "period": {
+         "id": "1191",
+         "description": "Game",
+         "abbreviation": "G",
+         "live": false,
+         "main": true
+        },
+        "availableSGP": true,
+        "outcomes": [
+         {
+          "id": "2507648814",
+          "description": "Edmonton Oilers",
+          "status": "O",
+          "type": "A",
+          "competitorId": "34877026-16411155",
+          "price": {
+           "id": "42469610670",
+           "american": "-110",
+           "decimal": "1.909091",
+           "fractional": "10/11"
+          }
+         },
+         {
+          "id": "2507645924",
+          "description": "Montreal Canadiens",
+          "status": "O",
+          "type": "H",
+          "competitorId": "34877026-16411048",
+          "price": {
+           "id": "42469610669",
+           "american": "-110",
+           "decimal": "1.909091",
+           "fractional": "10/11"
+          }
+         }
+        ]
+       },
+       {
+        "id": "552687436",
+        "descriptionKey": "Main Dynamic Over/Under",
+        "description": "Total",
+        "key": "2W-OU",
+        "marketTypeId": "120743",
+        "status": "O",
+        "singleOnly": false,
+        "notes": "",
+        "period": {
+         "id": "1191",
+         "description": "Game",
+         "abbreviation": "G",
+         "live": false,
+         "main": true
+        },
+        "availableSGP": true,
+        "outcomes": [
+         {
+          "id": "2507645925",
+          "description": "Over",
+          "status": "O",
+          "type": "O",
+          "price": {
+           "id": "42462965595",
+           "handicap": "6.0",
+           "american": "-117",
+           "decimal": "1.854701",
+           "fractional": "100/117"
+          }
+         },
+         {
+          "id": "2507648694",
+          "description": "Under",
+          "status": "O",
+          "type": "U",
+          "price": {
+           "id": "42462965596",
+           "handicap": "6.0",
+           "american": "-103",
+           "decimal": "1.970874",
+           "fractional": "100/103"
+          }
+         }
+        ]
+       }
+      ],
+      "order": 1
+     }
+    ],
+    "availableSGP": true,
+    "hasStreaming": false
+   },
+   {
+    "id": "34878617",
+    "description": "Utah Mammoth @ Colorado Avalanche",
+    "type": "GAMEEVENT",
+    "link": "/hockey/nhl/utah-mammoth-colorado-avalanche-202612142100",
+    "status": "U",
+    "sport": "HCKY",
+    "startTime": 1797300000000,
+    "live": false,
+    "awayTeamFirst": true,
+    "denySameGame": "NO",
+    "teaserAllowed": true,
+    "competitionId": "23142",
+    "notes": "",
+    "numMarkets": 193,
+    "lastModified": 1797286426884,
+    "competitors": [
+     {
+      "id": "34878617-16410855",
+      "name": "Colorado Avalanche",
+      "home": true,
+      "shortName": "Avalanche"
+     },
+     {
+      "id": "34878617-16706816",
+      "name": "Utah Mammoth",
+      "home": false,
+      "shortName": "Mammoth"
+     }
+    ],
+    "displayGroups": [
+     {
+      "id": "100-128",
+      "description": "Game Lines",
+      "defaultType": true,
+      "alternateType": false,
+      "markets": [
+       {
+        "id": "552695962",
+        "descriptionKey": "Main Dynamic Asian Puck Line",
+        "description": "Puck Line",
+        "key": "2W-HCAP",
+        "marketTypeId": "120744",
+        "status": "O",
+        "singleOnly": false,
+        "notes": "",
+        "period": {
+         "id": "1191",
+         "description": "Game",
+         "abbreviation": "G",
+         "live": false,
+         "main": true
+        },
+        "availableSGP": true,
+        "outcomes": [
+         {
+          "id": "2507672147",
+          "description": "Utah Mammoth",
+          "status": "O",
+          "type": "A",
+          "competitorId": "34878617-16706816",
+          "price": {
+           "id": "42468291678",
+           "handicap": "1.5",
+           "american": "-190",
+           "decimal": "1.526316",
+           "fractional": "10/19"
+          }
+         },
+         {
+          "id": "2507672148",
+          "description": "Colorado Avalanche",
+          "status": "O",
+          "type": "H",
+          "competitorId": "34878617-16410855",
+          "price": {
+           "id": "42468291679",
+           "handicap": "-1.5",
+           "american": "+163",
+           "decimal": "2.63",
+           "fractional": "163/100"
+          }
+         }
+        ]
+       },
+       {
+        "id": "552695966",
+        "descriptionKey": "Head To Head",
+        "description": "Moneyline",
+        "key": "2W-12",
+        "marketTypeId": "372",
+        "status": "O",
+        "singleOnly": false,
+        "notes": "",
+        "period": {
+         "id": "1191",
+         "description": "Game",
+         "abbreviation": "G",
+         "live": false,
+         "main": true
+        },
+        "availableSGP": true,
+        "outcomes": [
+         {
+          "id": "2507672143",
+          "description": "Utah Mammoth",
+          "status": "O",
+          "type": "A",
+          "competitorId": "34878617-16706816",
+          "price": {
+           "id": "42466891093",
+           "american": "+133",
+           "decimal": "2.33",
+           "fractional": "133/100"
+          }
+         },
+         {
+          "id": "2507672144",
+          "description": "Colorado Avalanche",
+          "status": "O",
+          "type": "H",
+          "competitorId": "34878617-16410855",
+          "price": {
+           "id": "42466891092",
+           "american": "-155",
+           "decimal": "1.645161",
+           "fractional": "20/31"
+          }
+         }
+        ]
+       },
+       {
+        "id": "552695269",
+        "descriptionKey": "Main Dynamic Over/Under",
+        "description": "Total",
+        "key": "2W-OU",
+        "marketTypeId": "120743",
+        "status": "O",
+        "singleOnly": false,
+        "notes": "",
+        "period": {
+         "id": "1191",
+         "description": "Game",
+         "abbreviation": "G",
+         "live": false,
+         "main": true
+        },
+        "availableSGP": true,
+        "outcomes": [
+         {
+          "id": "2507672145",
+          "description": "Over",
+          "status": "O",
+          "type": "O",
+          "price": {
+           "id": "42466477988",
+           "handicap": "6.5",
+           "american": "-120",
+           "decimal": "1.833333",
+           "fractional": "5/6"
+          }
+         },
+         {
+          "id": "2507672146",
+          "description": "Under",
+          "status": "O",
+          "type": "U",
+          "price": {
+           "id": "42466477989",
+           "handicap": "6.5",
+           "american": "EVEN",
+           "decimal": "2.00",
+           "fractional": "1/1"
+          }
+         }
+        ]
+       }
+      ],
+      "order": 1
+     }
+    ],
+    "availableSGP": true,
+    "hasStreaming": false
+   }
+  ]
+ },
+ {
+  "path": [
+   {
+    "id": "9055563",
+    "link": "/hockey/united-states/ahl",
+    "description": "AHL",
+    "type": "LEAGUE",
+    "sportCode": "HCKY",
+    "order": 9223372036854775807,
+    "leaf": true,
+    "current": false
+   },
+   {
+    "id": "8726423",
+    "link": "/hockey/united-states",
+    "description": "United States",
+    "type": "COUNTRY",
+    "sportCode": "HCKY",
+    "order": 4,
+    "leaf": false,
+    "current": false
+   },
+   {
+    "id": "2100",
+    "link": "/hockey",
+    "description": "Hockey",
+    "type": "SPORT",
+    "sportCode": "HCKY",
+    "order": 2,
+    "leaf": false,
+    "current": true
+   }
+  ],
+  "events": [
+   {
+    "id": "34939599",
+    "description": "Charlotte Checkers @ Wilkes-Barre/Scranton Penguins",
+    "type": "GAMEEVENT",
+    "link": "/hockey/united-states/ahl/charlotte-checkers-wilkes-barre-scranton-penguins-202612151835",
+    "status": "U",
+    "sport": "HCKY",
+    "startTime": 1797377700000,
+    "live": false,
+    "awayTeamFirst": true,
+    "denySameGame": "NO",
+    "teaserAllowed": true,
+    "competitionId": "9055563",
+    "notes": "",
+    "numMarkets": 6,
+    "lastModified": 1797275747423,
+    "competitors": [
+     {
+      "id": "34939599-16452089",
+      "name": "Wilkes-Barre/Scranton Penguins",
+      "home": true,
+      "shortName": "Wilkes-Barre/Scranton"
+     },
+     {
+      "id": "34939599-16511397",
+      "name": "Charlotte Checkers",
+      "home": false,
+      "shortName": "Charlotte"
+     }
+    ],
+    "displayGroups": [
+     {
+      "id": "100-128",
+      "description": "Game Lines",
+      "defaultType": true,
+      "alternateType": false,
+      "markets": [
+       {
+        "id": "553135225",
+        "descriptionKey": "Main Dynamic Asian Puck Line",
+        "description": "Puck Line",
+        "key": "2W-HCAP",
+        "marketTypeId": "120744",
+        "status": "O",
+        "singleOnly": false,
+        "notes": "",
+        "period": {
+         "id": "1191",
+         "description": "Game",
+         "abbreviation": "G",
+         "live": false,
+         "main": true
+        },
+        "availableSGP": false,
+        "outcomes": [
+         {
+          "id": "2509358497",
+          "description": "Charlotte Checkers",
+          "status": "O",
+          "type": "A",
+          "competitorId": "34939599-16511397",
+          "price": {
+           "id": "42450780238",
+           "handicap": "-1.5",
+           "american": "+200",
+           "decimal": "3.00",
+           "fractional": "2/1"
+          }
+         },
+         {
+          "id": "2509346297",
+          "description": "Wilkes-Barre/Scranton Penguins",
+          "status": "O",
+          "type": "H",
+          "competitorId": "34939599-16452089",
+          "price": {
+           "id": "42450780239",
+           "handicap": "1.5",
+           "american": "-275",
+           "decimal": "1.363636",
+           "fractional": "4/11"
+          }
+         }
+        ]
+       },
+       {
+        "id": "553135226",
+        "descriptionKey": "Head To Head",
+        "description": "Moneyline",
+        "key": "2W-12",
+        "marketTypeId": "372",
+        "status": "O",
+        "singleOnly": false,
+        "notes": "",
+        "period": {
+         "id": "1191",
+         "description": "Game",
+         "abbreviation": "G",
+         "live": false,
+         "main": true
+        },
+        "availableSGP": false,
+        "outcomes": [
+         {
+          "id": "2509358493",
+          "description": "Charlotte Checkers",
+          "status": "O",
+          "type": "A",
+          "competitorId": "34939599-16511397",
+          "price": {
+           "id": "42450780227",
+           "american": "-120",
+           "decimal": "1.833333",
+           "fractional": "5/6"
+          }
+         },
+         {
+          "id": "2509358494",
+          "description": "Wilkes-Barre/Scranton Penguins",
+          "status": "O",
+          "type": "H",
+          "competitorId": "34939599-16452089",
+          "price": {
+           "id": "42450780226",
+           "american": "-110",
+           "decimal": "1.909091",
+           "fractional": "10/11"
+          }
+         }
+        ]
+       },
+       {
+        "id": "553135227",
+        "descriptionKey": "Main Dynamic Over/Under",
+        "description": "Total",
+        "key": "2W-OU",
+        "marketTypeId": "120743",
+        "status": "O",
+        "singleOnly": false,
+        "notes": "",
+        "period": {
+         "id": "1191",
+         "description": "Game",
+         "abbreviation": "G",
+         "live": false,
+         "main": true
+        },
+        "availableSGP": false,
+        "outcomes": [
+         {
+          "id": "2509358495",
+          "description": "Over",
+          "status": "O",
+          "type": "O",
+          "price": {
+           "id": "42450620161",
+           "handicap": "5.5",
+           "american": "-105",
+           "decimal": "1.952381",
+           "fractional": "20/21"
+          }
+         },
+         {
+          "id": "2509358496",
+          "description": "Under",
+          "status": "O",
+          "type": "U",
+          "price": {
+           "id": "42450620160",
+           "handicap": "5.5",
+           "american": "-125",
+           "decimal": "1.800",
+           "fractional": "4/5"
+          }
+         }
+        ]
+       }
+      ],
+      "order": 1
+     }
+    ],
+    "availableSGP": false,
+    "hasStreaming": false
+   }
+  ]
+ }
+]

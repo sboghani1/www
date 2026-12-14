@@ -1,0 +1,112 @@
+#!/bin/bash
+# Install or update Pell (NHL bait tracker bot). Run as root, normally through
+# a transient unit:
+#   systemd-run --unit=pell-bot-install-$(date +%s) --collect --wait --pipe \
+#     /bin/bash /home/receptionist/repos/www/apps/pell-bot/deploy/install-pell-bot
+#
+# The env file needs only PELL_BOT_TOKEN (written by the agent account, mode
+# 0600). This script adds the allowed user ID from Receptionist2's gateway env
+# and the bot's @username from Telegram's getMe, then starts the bot. Without
+# a token it installs the release and leaves the bot stopped.
+set -euo pipefail
+umask 022
+
+if [[ "$EUID" -ne 0 ]]; then
+    echo "Run as root." >&2
+    exit 1
+fi
+
+python_binary="${PELL_PYTHON:-/usr/local/bin/python3.12}"
+if [[ ! -x "$python_binary" ]]; then
+    echo "Required Python 3.12 binary is unavailable: $python_binary" >&2
+    exit 1
+fi
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+app_dir="$(cd "$script_dir/.." && pwd)"
+install_root="/opt/pell-bot"
+releases="$install_root/releases"
+release="$releases/$(date -u +%Y%m%dT%H%M%SZ)-$$"
+config_dir="/home/receptionist-agent/.config/pell-bot"
+env_file="$config_dir/env"
+gateway_env="/home/receptionist2/.config/receptionist2/gateway.env"
+
+id receptionist-agent >/dev/null
+install -d -m 0755 -o root -g root "$install_root" "$releases"
+install -d -m 0700 -o receptionist-agent -g receptionist-agent "$config_dir"
+
+cleanup() {
+    rm -rf "$release"
+}
+trap cleanup ERR
+
+mkdir -p "$release"
+cp -a "$app_dir/." "$release/"
+rm -rf "$release/.venv" "$release/.pytest_cache"
+"$python_binary" -m venv "$release/.venv"
+"$release/.venv/bin/pip" install --quiet --upgrade pip
+"$release/.venv/bin/pip" install --quiet "$release[test]"
+(
+    cd "$release"
+    PYTHONDONTWRITEBYTECODE=1 "$release/.venv/bin/pytest" -p no:cacheprovider
+)
+chown -R root:root "$release"
+chmod -R go-w,a+rX "$release"
+trap - ERR
+
+ln -sfn "$release" "$install_root/current.new"
+mv -Tf "$install_root/current.new" "$install_root/current"
+install -m 0644 -o root -g root "$script_dir/pell-bot.service" \
+    /etc/systemd/system/pell-bot.service
+systemctl daemon-reload
+
+current_release="$(readlink -f "$install_root/current")"
+find "$releases" -mindepth 1 -maxdepth 1 -type d -mtime +30 \
+    ! -path "$current_release" -exec rm -rf -- {} +
+
+if [[ ! -s "$env_file" ]] || ! grep -q '^PELL_BOT_TOKEN=.' "$env_file"; then
+    echo "Installed Pell at $current_release; no PELL_BOT_TOKEN in $env_file, so the bot is not started."
+    exit 0
+fi
+
+# Fill in the allowed user and the bot's username without printing the token.
+"$python_binary" - "$env_file" "$gateway_env" <<'PY'
+import json
+import sys
+import urllib.request
+from pathlib import Path
+
+def values(path):
+    result = {}
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        name, sep, raw = line.strip().removeprefix("export ").partition("=")
+        if sep:
+            result[name.strip()] = raw.strip().strip("'\"")
+    return result
+
+env_path = Path(sys.argv[1])
+env = values(env_path)
+allowed = values(sys.argv[2]).get("TELEGRAM_ALLOWED_USER_ID", "")
+if not allowed.isdigit():
+    sys.exit("Could not load TELEGRAM_ALLOWED_USER_ID from Receptionist2's gateway env.")
+try:
+    with urllib.request.urlopen(
+        f"https://api.telegram.org/bot{env['PELL_BOT_TOKEN']}/getMe", timeout=20
+    ) as response:
+        identity = json.load(response)["result"]
+except Exception as error:
+    sys.exit(f"Telegram getMe failed for PELL_BOT_TOKEN ({type(error).__name__}).")
+env["TELEGRAM_ALLOWED_USER_ID"] = allowed
+env["PELL_EXPECTED_USERNAME"] = identity["username"]
+env.setdefault("PELL_STATE_DIR", "/var/lib/pell-bot")
+env_path.write_text("".join(f"{k}={v}\n" for k, v in env.items()), encoding="utf-8")
+print(f"Pell runs as @{identity['username']} ({identity.get('first_name', '')}).")
+PY
+chown receptionist-agent:receptionist-agent "$env_file"
+chmod 0600 "$env_file"
+
+systemctl enable pell-bot.service
+systemctl restart pell-bot.service
+sleep 5
+systemctl is-active --quiet pell-bot.service
+echo "Installed and started Pell at $current_release."

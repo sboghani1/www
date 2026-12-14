@@ -101,3 +101,23 @@ Install or update it through a transient unit:
 systemd-run --unit=decision-helper-bot-install-$(date +%s) --collect --wait --pipe \
   /bin/bash /home/receptionist/repos/www/apps/decision-helper-bot/deploy/install-decision-helper-bot
 ```
+
+## Pell NHL bait tracker
+
+The private Pell bot lives in `apps/pell-bot`: a hidden-line board of NHL
+moneylines from Bovada's public feed (👀 reveals a game's line, then a tap logs
+the tempting side), graded from ESPN, with `/stats`. It has no Claude calls
+and sends no unprompted messages.
+
+Run its tests before committing:
+
+```bash
+cd apps/pell-bot && python -m pytest
+```
+
+Install or update it through a transient unit:
+
+```bash
+systemd-run --unit=pell-bot-install-$(date +%s) --collect --wait --pipe \
+  /bin/bash /home/receptionist/repos/www/apps/pell-bot/deploy/install-pell-bot
+```
