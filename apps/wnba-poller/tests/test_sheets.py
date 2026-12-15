@@ -1,4 +1,6 @@
 from datetime import datetime, timedelta, timezone
+import pytest
+import requests
 
 from wnba_poller.models import LINE_FIELDS, OddsLines, ScheduleGame
 from wnba_poller.sheets import (
@@ -316,3 +318,67 @@ def test_allowed_user_seed_is_raw_and_idempotent() -> None:
         now=NOW,
     )
     assert len(worksheet.rows) == 1
+
+
+class _StalledWorksheet:
+    """Computed-value reads time out; FORMULA reads return stored cells."""
+
+    def __init__(self, stored):
+        self.stored = stored
+
+    def get_all_values(self, value_render_option=None):
+        if value_render_option != "FORMULA":
+            raise requests.exceptions.ReadTimeout("no answer")
+        return self.stored
+
+
+def _stalled_games_store(row):
+    from wnba_poller.sheets import GAME_HEADERS, SHEET_TABS
+
+    worksheet = _StalledWorksheet([list(GAME_HEADERS), row])
+    store = SheetsStore(None)
+    store._worksheet = lambda tab_name: (
+        worksheet if tab_name == SHEET_TABS["games"] else None
+    )
+    return store, GAME_HEADERS
+
+
+def test_sheets_client_sets_a_request_timeout(monkeypatch) -> None:
+    from wnba_poller import sheets
+
+    class Client:
+        timeout = None
+
+        def set_timeout(self, timeout):
+            self.timeout = timeout
+
+    monkeypatch.setattr(
+        sheets.Credentials,
+        "from_service_account_file",
+        lambda path, scopes: object(),
+    )
+    monkeypatch.setattr(sheets.gspread, "authorize", lambda creds: Client())
+
+    client = sheets.get_gspread_client(
+        credentials_b64="", service_account_json="sa.json"
+    )
+
+    assert client.timeout == sheets.SHEETS_HTTP_TIMEOUT_SECONDS
+
+
+def test_read_games_survives_a_computed_value_stall() -> None:
+    store, headers = _stalled_games_store(["espn-1", -110, 164.5, 2.0, True])
+
+    games = store.read_games()
+
+    assert [games[0][h] for h in headers[:5]] == [
+        "espn-1", "-110", "164.5", "2", "TRUE",
+    ]
+    assert all(games[0][h] == "" for h in headers[5:])
+
+
+def test_stall_fallback_refuses_a_formula_cell() -> None:
+    store, _ = _stalled_games_store(["espn-1", "=1+1"])
+
+    with pytest.raises(requests.exceptions.ReadTimeout):
+        store.read_games()

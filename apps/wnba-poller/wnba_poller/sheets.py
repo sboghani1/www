@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 import gspread
+import requests
 from google.oauth2.service_account import Credentials
 
 from .models import (
@@ -29,6 +30,9 @@ from .lean_revisions import (
 from .scheduler import due_games, next_poll_timestamp
 
 RAW_VALUE_INPUT_OPTION = "RAW"
+# gspread sends requests with no timeout by default, so a Sheets call Google
+# never answers blocked the job until systemd killed it.
+SHEETS_HTTP_TIMEOUT_SECONDS = 30.0
 EXPECTED_WORKBOOK_TITLE = "asce Guesser"
 SHEET_TABS = {
     "games": "wnba_games",
@@ -602,7 +606,26 @@ def get_gspread_client(
         )
     else:
         raise ValueError("Google service-account credentials are required")
-    return gspread.authorize(credentials)
+    client = gspread.authorize(credentials)
+    client.set_timeout(SHEETS_HTTP_TIMEOUT_SECONDS)
+    return client
+
+
+def stored_cell_text(value: Any) -> Any:
+    """Render a FORMULA-mode cell as a formatted read shows it.
+
+    Only plain stored values are rendered; a formula cell returns None,
+    because its computed value cannot be known without the calc engine.
+    """
+    if isinstance(value, bool):
+        return "TRUE" if value else "FALSE"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return str(int(value)) if value.is_integer() else repr(value)
+    if isinstance(value, str) and value.startswith("="):
+        return None
+    return value
 
 
 class SheetsStore:
@@ -650,6 +673,25 @@ class SheetsStore:
     def _worksheet(self, tab_name: str) -> Any:
         return self.spreadsheet.worksheet(tab_name)
 
+    def _read_formatted_values(self, worksheet: Any) -> list[list[Any]]:
+        """Read displayed values, surviving a Sheets computed-value stall.
+
+        Google can stall every computed-value read of a workbook for hours
+        while FORMULA reads of the same cells still answer. The workbook
+        stores plain values only, so the FORMULA read rendered as text is
+        the same table; a formula cell keeps the original timeout error.
+        """
+        try:
+            return self._call(worksheet.get_all_values)
+        except requests.exceptions.Timeout:
+            stored = self._call(
+                worksheet.get_all_values, value_render_option="FORMULA"
+            )
+            rendered = [[stored_cell_text(v) for v in row] for row in stored]
+            if any(v is None for row in rendered for v in row):
+                raise
+            return rendered
+
     def _indexed_records(
         self,
         tab_name: str,
@@ -658,8 +700,12 @@ class SheetsStore:
         formulas: bool = False,
     ) -> list[tuple[int, dict[str, Any]]]:
         worksheet = self._worksheet(tab_name)
-        kwargs = {"value_render_option": "FORMULA"} if formulas else {}
-        values = self._call(worksheet.get_all_values, **kwargs)
+        if formulas:
+            values = self._call(
+                worksheet.get_all_values, value_render_option="FORMULA"
+            )
+        else:
+            values = self._read_formatted_values(worksheet)
         require_headers(values, headers, tab_name)
         records: list[tuple[int, dict[str, Any]]] = []
         for row_number, row in enumerate(values[1:], start=2):
