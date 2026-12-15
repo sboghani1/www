@@ -49,6 +49,49 @@ def _result_mark(pick: dict[str, Any]) -> str:
     return {"win": " ✅", "loss": " ❌", "void": " ⚪ void"}[pick["result"]] + score
 
 
+def can_see_others(
+    game: Game, revealed: set[str], picks: dict[str, dict[str, Any]], now: datetime
+) -> bool:
+    """Other members' picks carry the price, so they show only on a game
+    whose line you've seen: revealed, picked, or started."""
+    return game.id in revealed or game.id in picks or game.start <= now
+
+
+def describe_others(
+    game: Game,
+    others: list[dict[str, Any]],
+    revealed: set[str],
+    picks: dict[str, dict[str, Any]],
+    now: datetime,
+) -> str:
+    """'👥 Sam Flyers +100, Alex Panthers -125', or a bare count while the
+    line is still hidden from you."""
+    if not others:
+        return ""
+    if not can_see_others(game, revealed, picks, now):
+        return f"👥 {len(others)} pick{'s' if len(others) != 1 else ''}"
+    return "👥 " + ", ".join(
+        f"{other['name']} {describe_pick(other)}{_result_mark(other)}" for other in others
+    )
+
+
+def _day_title(day, today) -> str:
+    offset = (day - today).days
+    if offset == 0:
+        return "Today"
+    if offset == 1:
+        return "Tomorrow"
+    if offset == -1:
+        return "Yesterday"
+    return f"{day:%A}"
+
+
+def _fit(text: str) -> str:
+    if len(text) > TELEGRAM_TEXT_LIMIT:
+        text = text[: TELEGRAM_TEXT_LIMIT - 2].rsplit("\n", 1)[0] + "\n…"
+    return text
+
+
 def format_board(
     games: list[Game],
     present: set[str],
@@ -56,6 +99,7 @@ def format_board(
     picks: dict[str, dict[str, Any]],
     now: datetime,
     eastern: tzinfo,
+    others: dict[str, list[dict[str, Any]]] | None = None,
 ) -> str:
     lines = [
         "🏒 NHL moneylines (Bovada). Think about each game, tap 👀 to see its "
@@ -67,10 +111,8 @@ def format_board(
         local = game.start.astimezone(eastern)
         if local.date() != day:
             day = local.date()
-            offset = (day - today).days
-            title = "Today" if offset == 0 else "Tomorrow" if offset == 1 else f"{day:%A}"
             lines.append("")
-            lines.append(f"{title}, {day:%a %b %-d}")
+            lines.append(f"{_day_title(day, today)}, {day:%a %b %-d}")
         pick = picks.get(game.id)
         if game.start <= now:
             status = "started"
@@ -83,11 +125,47 @@ def format_board(
         line = f"• {local:%-I:%M %p} {game.away} @ {game.home}: {status}"
         if pick is not None:
             line += f" · 🎣 {describe_pick(pick)}{_result_mark(pick)}"
+        crowd = describe_others(game, (others or {}).get(game.id, []), revealed, picks, now)
+        if crowd:
+            line += f" · {crowd}"
         lines.append(line)
-    text = "\n".join(lines)
-    if len(text) > TELEGRAM_TEXT_LIMIT:
-        text = text[: TELEGRAM_TEXT_LIMIT - 2].rsplit("\n", 1)[0] + "\n…"
-    return text
+    return _fit("\n".join(lines))
+
+
+def format_everyone(
+    games: list[Game],
+    revealed: set[str],
+    mine: dict[str, dict[str, Any]],
+    others: dict[str, list[dict[str, Any]]],
+    now: datetime,
+    eastern: tzinfo,
+) -> str:
+    """/picks: every member's picks, game by game (yesterday through the
+    board's last day). Hidden games show only how many picks they have."""
+    lines = ["👥 Everyone's Pell picks"]
+    today = now.astimezone(eastern).date()
+    day = None
+    for game in games:
+        if game.id not in mine and not others.get(game.id):
+            continue
+        local = game.start.astimezone(eastern)
+        if local.date() != day:
+            day = local.date()
+            lines.append("")
+            lines.append(f"{_day_title(day, today)}, {day:%a %b %-d}")
+        lines.append(f"• {local:%-I:%M %p} {matchup(game)}")
+        if game.id in mine:
+            pick = mine[game.id]
+            lines.append(f"   You: {describe_pick(pick)}{_result_mark(pick)}")
+        crowd = others.get(game.id, [])
+        if crowd and not can_see_others(game, revealed, mine, now):
+            lines.append(f"   👥 {len(crowd)} pick{'s' if len(crowd) != 1 else ''} · 👀 the line on /bait to see them")
+        else:
+            for other in crowd:
+                lines.append(f"   {other['name']}: {describe_pick(other)}{_result_mark(other)}")
+    if len(lines) == 1:
+        return "No Pell picks from yesterday through the next two days yet."
+    return _fit("\n".join(lines))
 
 
 def side_buttons(game: Game, action: str = "pick") -> list[InlineKeyboardButton]:
@@ -133,7 +211,10 @@ def board_keyboard(
 
 
 def format_confirmation(
-    pick: dict[str, Any], book_price: int | None, eastern: tzinfo
+    pick: dict[str, Any],
+    book_price: int | None,
+    eastern: tzinfo,
+    others: list[dict[str, Any]] | None = None,
 ) -> str:
     start = parse_timestamp(pick["start"]).astimezone(eastern)
     lines = [
@@ -144,7 +225,43 @@ def format_confirmation(
         lines.append("Bovada has no moneyline on this game right now.")
     elif book_price != pick["price"]:
         lines.append(f"Bovada has moved to {format_price(book_price)} since the board was drawn.")
+    if others:
+        lines.append(
+            "👥 Also on this game: "
+            + ", ".join(f"{other['name']} {describe_pick(other)}" for other in others)
+        )
     return "\n".join(lines)
+
+
+# --- members ----------------------------------------------------------------
+
+
+def display_name(first_name: str | None, username: str | None, user_id: int) -> str:
+    return (first_name or "").strip() or (f"@{username}" if username else f"User {user_id}")
+
+
+def format_members(members: list[dict[str, Any]], owner_id: int, eastern: tzinfo) -> str:
+    lines = [f"👥 Pell members ({len(members)})"]
+    for member in members:
+        joined = parse_timestamp(member["joined_at"]).astimezone(eastern)
+        handle = f" @{member['username']}" if member["username"] else ""
+        role = " · owner" if member["user_id"] == owner_id else f" · joined {joined:%b %-d}"
+        lines.append(f"• {member['name']}{handle}{role} · {member['picks']} picks")
+    return "\n".join(lines)
+
+
+def members_keyboard(members: list[dict[str, Any]], owner_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton(
+                    f"🚫 Remove {member['name']}", callback_data=f"remove:{member['user_id']}"
+                )
+            ]
+            for member in members
+            if member["user_id"] != owner_id
+        ]
+    )
 
 
 def undo_keyboard(pick: dict[str, Any]) -> InlineKeyboardMarkup:
@@ -181,7 +298,7 @@ def format_stats(picks: list[dict[str, Any]], eastern: tzinfo) -> str:
     voids = sum(p["result"] == "void" for p in picks)
     if not picks:
         return "No NHL bait yet. Send /bait to see today's games."
-    lines = ["🏒 NHL bait record (1 unit per pick at the price you took)"]
+    lines = ["🏒 Your NHL bait record (1 unit per pick at the price you took)"]
     if graded:
         lines.append(_line("All", graded))
         groups: dict[str, dict[str, list[dict[str, Any]]]] = {

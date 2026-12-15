@@ -106,8 +106,10 @@ systemd-run --unit=decision-helper-bot-install-$(date +%s) --collect --wait --pi
 
 The private Pell bot lives in `apps/pell-bot`: a hidden-line board of NHL
 moneylines from Bovada's public feed (👀 reveals a game's line, then a tap logs
-the tempting side), graded from ESPN, with `/stats`. It has no Claude calls
-and sends no unprompted messages.
+the tempting side), graded from ESPN, with `/stats`. It is invite-only
+(`/invite`, `/members` for the owner). Members have their own reveals, picks
+and records, and see each other's picks only on games whose line they've
+seen. It has no Claude calls.
 
 Run its tests before committing:
 

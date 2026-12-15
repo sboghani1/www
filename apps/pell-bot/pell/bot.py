@@ -3,8 +3,14 @@
 ``/bait`` lists today's and the next two days' NHL games (Eastern time) with
 every line hidden. Tapping 👀 reveals one game's Bovada moneyline (or all of
 them) and turns its button into the two sides; tapping a side logs it as bait
-at the price on the button. Picks are graded from ESPN finals and summarized
-by ``/stats``. Pell never sends a message you didn't ask for.
+at the price on the button. Picks are graded from ESPN finals.
+
+Pell is invite-only: the owner (``TELEGRAM_ALLOWED_USER_ID``) sends
+``/invite`` for a single-use link. Each member has their own reveals, picks
+and ``/stats``. Everyone's picks are visible on the board and in ``/picks``,
+but another member's pick (and its price) shows only on a game whose line you
+have seen yourself. Pell messages nobody unasked, except telling the inviter
+that someone joined.
 """
 
 from __future__ import annotations
@@ -17,9 +23,14 @@ from datetime import date, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from telegram import BotCommand, InlineKeyboardMarkup, Update
+from telegram import (
+    BotCommand,
+    BotCommandScopeChat,
+    InlineKeyboardMarkup,
+    Update,
+)
 from telegram.constants import ChatType
-from telegram.error import BadRequest
+from telegram.error import BadRequest, TelegramError
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -31,10 +42,14 @@ from .board import (
     board_keyboard,
     board_window,
     describe_pick,
+    display_name,
     format_board,
     format_confirmation,
+    format_everyone,
+    format_members,
     format_stats,
     is_open,
+    members_keyboard,
     side_buttons,
     undo_keyboard,
 )
@@ -42,7 +57,7 @@ from .bovada import BovadaClient
 from .config import Config
 from .espn import EspnClient, find_result
 from .models import Game, format_price, parse_timestamp, utc_now
-from .store import Store
+from .store import INVITE_TTL, Store
 
 
 log = logging.getLogger(__name__)
@@ -61,10 +76,22 @@ HELP = (
     "Think about a game first, then tap 👀 to see its Bovada moneyline, and tap "
     "the side that looks too easy to pass up. It's logged at the price on the "
     "button. ↩️ Undo & re-pick fixes a mis-tap before puck drop.\n\n"
-    "/stats shows the record (1 unit per pick at your price), by price range "
-    "and home or road. Picks are graded from ESPN finals; overtime and "
+    "/picks shows everyone's picks. Someone else's pick shows only on games "
+    "you've revealed, picked, or that have started, so it never gives a line "
+    "away.\n\n"
+    "/stats shows your own record (1 unit per pick at your price), by price "
+    "range and home or road. Picks are graded from ESPN finals; overtime and "
     "shootouts count, as they do for a moneyline."
 )
+OWNER_HELP = (
+    "\n\nOwner: /invite makes a single-use invite link (valid 7 days); "
+    "/members lists members, with a button to remove one."
+)
+NOT_INVITED = "🏒 Pell is invite-only. Ask the person who runs it for an invite link."
+
+
+def _name(user: Any) -> str:
+    return display_name(user.first_name, user.username, user.id)
 
 
 class PellBot:
@@ -79,28 +106,45 @@ class PellBot:
         self.store = store
         self.bovada = bovada or BovadaClient()
         self.espn = espn or EspnClient()
+        self.username = config.expected_username
         self._present: set[str] = set()
         self._fetched_at = 0.0
         self._fetch_lock = asyncio.Lock()
 
+    @property
+    def owner_id(self) -> int:
+        return self.config.allowed_user_id
+
     # --- plumbing ---------------------------------------------------------
 
-    def authorized(self, handler: Handler) -> Handler:
+    def _private(self, update: Update) -> bool:
+        chat = update.effective_chat
+        return (
+            update.effective_user is not None
+            and chat is not None
+            and chat.type == ChatType.PRIVATE
+        )
+
+    def authorized(self, handler: Handler, owner_only: bool = False) -> Handler:
+        """Members only (or the owner only), in a private chat."""
+
         async def wrapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             user = update.effective_user
-            chat = update.effective_chat
-            if (
-                user is None
-                or chat is None
-                or chat.type != ChatType.PRIVATE
-                or user.id != self.config.allowed_user_id
-            ):
+            allowed = self._private(update) and (
+                user.id == self.owner_id
+                if owner_only
+                else self.store.member(user.id) is not None
+            )
+            if not allowed:
                 log.warning(
                     "Rejected update user=%s chat=%s",
                     user.id if user else None,
-                    chat.type if chat else None,
+                    update.effective_chat.type if update.effective_chat else None,
                 )
+                if update.callback_query is not None:
+                    await update.callback_query.answer(NOT_INVITED, show_alert=True)
                 return
+            self.store.update_name(user.id, _name(user), user.username)
             await handler(update, context)
 
         return wrapped
@@ -116,19 +160,21 @@ class PellBot:
                 self._fetched_at = time.monotonic()
             return self._present
 
-    def board(self, present: set[str]) -> tuple[str, Any, list[Game]]:
+    def board(self, user_id: int, present: set[str]) -> tuple[str, Any, list[Game]]:
         now = utc_now()
         games = self.store.games_between(*board_window(now, EASTERN))
-        revealed = self.store.revealed_ids()
-        picks = self.store.picks_for(game.id for game in games)
+        ids = [game.id for game in games]
+        revealed = self.store.revealed_ids(user_id)
+        picks = self.store.picks_for(user_id, ids)
+        others = self.store.others_picks(user_id, ids)
         return (
-            format_board(games, present, revealed, picks, now, EASTERN),
+            format_board(games, present, revealed, picks, now, EASTERN, others),
             board_keyboard(games, present, revealed, picks, now),
             games,
         )
 
-    async def _redraw(self, query: Any, present: set[str]) -> None:
-        text, keyboard, _ = self.board(present)
+    async def _redraw(self, query: Any, user_id: int, present: set[str]) -> None:
+        text, keyboard, _ = self.board(user_id, present)
         try:
             await query.edit_message_text(text, reply_markup=keyboard)
         except BadRequest as error:
@@ -137,8 +183,34 @@ class PellBot:
     # --- commands ---------------------------------------------------------
 
     async def start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        del context
-        await update.message.reply_text(HELP)
+        """/start, or /start <code> from an invite link."""
+        if not self._private(update):
+            return
+        user = update.effective_user
+        if self.store.member(user.id) is None:
+            code = (context.args or [""])[0]
+            inviter = (
+                self.store.redeem_invite(code, user.id, _name(user), user.username, utc_now())
+                if code
+                else None
+            )
+            if inviter is None:
+                log.warning("Rejected /start user=%s code=%s", user.id, bool(code))
+                await update.message.reply_text(
+                    NOT_INVITED
+                    if not code
+                    else "🏒 That invite link was already used or has expired. Ask for a new one."
+                )
+                return
+            log.info("User %s joined Pell (invited by %s)", user.id, inviter)
+            await update.message.reply_text(f"✅ Welcome to Pell, {_name(user)}!\n\n{HELP}")
+            try:
+                await context.bot.send_message(inviter, f"✅ {_name(user)} joined Pell.")
+            except TelegramError as error:
+                log.info("Join notice not sent: %s", error)
+            return
+        self.store.update_name(user.id, _name(user), user.username)
+        await update.message.reply_text(HELP + (OWNER_HELP if user.id == self.owner_id else ""))
 
     async def bait(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         del context
@@ -148,7 +220,7 @@ class PellBot:
             log.exception("Bovada read failed")
             await update.message.reply_text(f"⚠️ Couldn't load NHL lines: {error}"[:500])
             return
-        text, keyboard, games = self.board(present)
+        text, keyboard, games = self.board(update.effective_user.id, present)
         if not games:
             await update.message.reply_text(
                 "No NHL games on Bovada for today or the next two days."
@@ -156,16 +228,71 @@ class PellBot:
             return
         await update.message.reply_text(text, reply_markup=keyboard)
 
+    async def everyone(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """/picks: every member's picks from yesterday through the board."""
+        del context
+        user_id = update.effective_user.id
+        now = utc_now()
+        start, end = board_window(now, EASTERN)
+        games = self.store.games_between(start - timedelta(days=1), end)
+        ids = [game.id for game in games]
+        await update.message.reply_text(
+            format_everyone(
+                games,
+                self.store.revealed_ids(user_id),
+                self.store.picks_for(user_id, ids),
+                self.store.others_picks(user_id, ids),
+                now,
+                EASTERN,
+            )
+        )
+
     async def stats(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         del context
-        await update.message.reply_text(format_stats(self.store.all_picks(), EASTERN))
+        await update.message.reply_text(
+            format_stats(self.store.all_picks(update.effective_user.id), EASTERN)
+        )
+
+    async def invite(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        del context
+        code = self.store.create_invite(update.effective_user.id, utc_now())
+        await update.message.reply_text(
+            "🎟 Pell invite. Send this link to one person. It works once and "
+            f"expires in {INVITE_TTL.days} days:\n"
+            f"https://t.me/{self.username}?start={code}"
+        )
+
+    async def members(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        del context
+        members = self.store.members()
+        await update.message.reply_text(
+            format_members(members, self.owner_id, EASTERN),
+            reply_markup=members_keyboard(members, self.owner_id),
+        )
 
     # --- buttons ----------------------------------------------------------
 
-    async def show(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        """👀: reveal one game's line (or every hidden one, ``*``)."""
+    async def remove(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """🚫 on /members (owner only). Their picks stay in the history."""
         del context
         query = update.callback_query
+        user_id = int(str(query.data).split(":", 1)[1])
+        removed = None if user_id == self.owner_id else self.store.remove_member(user_id)
+        await query.answer(f"Removed {removed['name']}" if removed else "Not a member")
+        members = self.store.members()
+        try:
+            await query.edit_message_text(
+                format_members(members, self.owner_id, EASTERN),
+                reply_markup=members_keyboard(members, self.owner_id),
+            )
+        except BadRequest as error:
+            log.info("Members not edited: %s", error)
+
+    async def show(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """👀: reveal one game's line (or every hidden one, ``*``) to you."""
+        del context
+        query = update.callback_query
+        user_id = update.effective_user.id
         _, event_id = str(query.data).split(":", 1)
         try:
             present = await self.refresh()
@@ -174,7 +301,7 @@ class PellBot:
             await query.answer(f"Couldn't load NHL lines: {error}"[:200], show_alert=True)
             return
         now = utc_now()
-        _, _, games = self.board(present)
+        _, _, games = self.board(user_id, present)
         targets = [
             game
             for game in games
@@ -182,17 +309,18 @@ class PellBot:
         ]
         if not targets:
             await query.answer("That game has started or is off the board.", show_alert=True)
-            await self._redraw(query, present)
+            await self._redraw(query, user_id, present)
             return
         await query.answer()
         for game in targets:
-            self.store.reveal(game, now)
-        await self._redraw(query, present)
+            self.store.reveal(user_id, game, now)
+        await self._redraw(query, user_id, present)
 
     async def pick(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """A side tapped on the board (``pick``) or after an undo (``repick``)."""
         del context
         query = update.callback_query
+        user_id = update.effective_user.id
         action, side, raw_price, event_id = str(query.data).split(":", 3)
         try:
             present = await self.refresh()
@@ -205,18 +333,23 @@ class PellBot:
         if game is None or not is_open(game, present, now):
             await query.answer("That game has started or is off the board.", show_alert=True)
             if action == "pick":
-                await self._redraw(query, present)
+                await self._redraw(query, user_id, present)
             return
-        pick = self.store.record_pick(game, side, int(raw_price), game.price(side), now)
+        pick = self.store.record_pick(user_id, game, side, int(raw_price), game.price(side), now)
         if pick is None:
             await query.answer("You already took a side in this game.", show_alert=True)
             return
         await query.answer(f"🎣 {describe_pick(pick)}")
-        text = format_confirmation(pick, game.price(side), EASTERN)
+        text = format_confirmation(
+            pick,
+            game.price(side),
+            EASTERN,
+            self.store.others_picks(user_id, [game.id]).get(game.id),
+        )
         if action == "repick":
             await query.edit_message_text(text, reply_markup=undo_keyboard(pick))
             return
-        await self._redraw(query, present)
+        await self._redraw(query, user_id, present)
         await query.message.reply_text(text, reply_markup=undo_keyboard(pick))
 
     async def undo(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -224,7 +357,9 @@ class PellBot:
         Bovada's current price."""
         del context
         query = update.callback_query
-        pick = self.store.delete_pick(int(str(query.data).split(":", 1)[1]), utc_now())
+        pick = self.store.delete_pick(
+            update.effective_user.id, int(str(query.data).split(":", 1)[1]), utc_now()
+        )
         if pick is None:
             await query.answer("Too late to undo: the puck has dropped.", show_alert=True)
             return
@@ -290,19 +425,27 @@ class PellBot:
     # --- wiring -----------------------------------------------------------
 
     async def post_init(self, application: Application) -> None:
-        self.store.initialize()
+        self.store.initialize(self.owner_id, utc_now())
         identity = await application.bot.get_me()
         if identity.username != self.config.expected_username:
             raise RuntimeError(
                 f"Pell identity mismatch: expected @{self.config.expected_username}, "
                 f"got @{identity.username}"
             )
+        commands = [
+            BotCommand("bait", "NHL games with hidden lines; pick the tempting side"),
+            BotCommand("picks", "Everyone's Pell picks"),
+            BotCommand("stats", "Your NHL bait record"),
+            BotCommand("help", "How Pell works"),
+        ]
+        await application.bot.set_my_commands(commands)
         await application.bot.set_my_commands(
-            [
-                BotCommand("bait", "NHL games with hidden lines; pick the tempting side"),
-                BotCommand("stats", "NHL bait record"),
-                BotCommand("help", "How Pell works"),
-            ]
+            commands
+            + [
+                BotCommand("invite", "Make a single-use invite link"),
+                BotCommand("members", "List or remove members"),
+            ],
+            scope=BotCommandScopeChat(self.owner_id),
         )
         assert application.job_queue is not None
         application.job_queue.run_repeating(
@@ -319,21 +462,28 @@ class PellBot:
             .post_init(self.post_init)
             .build()
         )
+        application.add_handler(CommandHandler(["start", "help"], self.start))
         for name, handler in (
-            ("start", self.start),
-            ("help", self.start),
             ("bait", self.bait),
             ("games", self.bait),
+            ("picks", self.everyone),
             ("stats", self.stats),
         ):
             application.add_handler(CommandHandler(name, self.authorized(handler)))
-        for pattern, handler in (
-            (r"^show:", self.show),
-            (r"^(re)?pick:", self.pick),
-            (r"^undo:", self.undo),
+        for name, handler in (("invite", self.invite), ("members", self.members)):
+            application.add_handler(
+                CommandHandler(name, self.authorized(handler, owner_only=True))
+            )
+        for pattern, handler, owner_only in (
+            (r"^show:", self.show, False),
+            (r"^(re)?pick:", self.pick, False),
+            (r"^undo:", self.undo, False),
+            (r"^remove:", self.remove, True),
         ):
             application.add_handler(
-                CallbackQueryHandler(self.authorized(handler), pattern=pattern)
+                CallbackQueryHandler(
+                    self.authorized(handler, owner_only=owner_only), pattern=pattern
+                )
             )
         return application
 

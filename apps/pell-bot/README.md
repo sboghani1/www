@@ -4,7 +4,22 @@ Private Telegram bot (display name **Pell**) for logging NHL moneyline sides
 that look too easy to pass up, so the kinds of "easy" picks that lose show up
 over time. It is Bell's bait tracker (`apps/decision-helper-bot`) cut down to
 the hidden-line flow, for the NHL and moneylines only. No voice notes, no
-Claude calls, and no unprompted messages.
+Claude calls. The only unprompted message tells an inviter that someone
+joined.
+
+## Members
+
+- Invite-only. The owner is `TELEGRAM_ALLOWED_USER_ID`. `/invite` (owner only)
+  returns a `https://t.me/<bot>?start=<code>` link that works once and expires
+  after 7 days. Opening it makes that Telegram user a member. Anyone else gets
+  "invite-only" and is ignored.
+- `/members` (owner only) lists members with their pick counts and a
+  🚫 Remove button. Removed members keep their picks in the history.
+- Reveals, picks and `/stats` are per member. Everyone's picks are visible on
+  the board and in `/picks` (yesterday through the board's last day). Another
+  member's pick shows its price only on a game whose line you've seen
+  (revealed, picked, or started). Otherwise you see just a count
+  (`👥 2 picks`), so nobody's pick gives a hidden line away.
 
 ## Flow
 
@@ -20,7 +35,7 @@ Claude calls, and no unprompted messages.
   **↩️ Undo & re-pick** until puck drop. One pick per game.
 - Started games, and games with no Bovada moneyline (not posted or pulled,
   shown as "off the board"), have no buttons.
-- `/stats`: record and units (1 unit per pick at the price taken) overall, by
+- `/stats`: your own record and units (1 unit per pick at the price taken) overall, by
   price range and home or road, the last 10 graded picks, and pending picks.
 
 ## Data
@@ -32,8 +47,9 @@ Claude calls, and no unprompted messages.
 - Results: ESPN's NHL scoreboard (`pell/espn.py`), mirror host first, every
   10 minutes for picks whose game started 2.5+ hours ago. Overtime and
   shootouts count. Postponed or canceled games are `void`.
-- State: `/var/lib/pell-bot/pell.db` (SQLite: `games`, `reveals`, `picks`),
-  owned by `receptionist-agent`.
+- State: `/var/lib/pell-bot/pell.db` (SQLite: `games`, `users`, `invites`,
+  and per-member `reveals` and `picks`), owned by `receptionist-agent`. A
+  database from before members existed is migrated to the owner on start.
 
 ## Install
 
