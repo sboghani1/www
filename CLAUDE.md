@@ -109,7 +109,9 @@ moneylines from Bovada's public feed (👀 reveals a game's line, then a tap log
 the tempting side), graded from ESPN, with `/stats`. It is invite-only
 (`/invite`, `/members` for the owner). Members have their own reveals, picks
 and records, and see each other's picks only on games whose line they've
-seen. It has no Claude calls.
+seen. It polls Bovada every 5 minutes and sends each member batched 🆕
+new-game alerts with hidden lines, outside quiet hours (11 PM–9 AM; Pacific for
+the owner, Eastern for others). It has no Claude calls.
 
 Run its tests before committing:
 

@@ -9,8 +9,13 @@ Pell is invite-only: the owner (``TELEGRAM_ALLOWED_USER_ID``) sends
 ``/invite`` for a single-use link. Each member has their own reveals, picks
 and ``/stats``. Everyone's picks are visible on the board and in ``/picks``,
 but another member's pick (and its price) shows only on a game whose line you
-have seen yourself. Pell messages nobody unasked, except telling the inviter
-that someone joined.
+have seen yourself.
+
+Unasked, Pell only tells the inviter that someone joined and sends 🆕 alerts:
+Bovada is read every 5 minutes, and games that get a moneyline for the first
+time are batched (sent once no new game appeared for 15 minutes, or an hour
+after the first) to every member as hidden lines with 👀 buttons. Alerts wait
+out quiet hours, 11 PM-9 AM: Pacific for the owner, Eastern for the others.
 """
 
 from __future__ import annotations
@@ -30,7 +35,7 @@ from telegram import (
     Update,
 )
 from telegram.constants import ChatType
-from telegram.error import BadRequest, TelegramError
+from telegram.error import BadRequest, Forbidden, TelegramError
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -46,6 +51,7 @@ from .board import (
     format_board,
     format_confirmation,
     format_everyone,
+    format_new_games,
     format_members,
     format_stats,
     is_open,
@@ -63,6 +69,13 @@ from .store import INVITE_TTL, Store
 log = logging.getLogger(__name__)
 
 EASTERN = ZoneInfo("America/New_York")
+PACIFIC = ZoneInfo("America/Los_Angeles")
+# 🆕 alerts: Bovada poll cadence and batching, and quiet hours (local time).
+POLL_INTERVAL_S = 300
+BATCH_QUIET = timedelta(minutes=15)
+BATCH_LONGEST = timedelta(hours=1)
+QUIET_START_HOUR = 23
+QUIET_END_HOUR = 9
 # Bovada is read at most this often; taps inside it reuse the last read.
 FETCH_TTL_S = 30.0
 # A game is looked up on ESPN once it has been going this long.
@@ -76,6 +89,8 @@ HELP = (
     "Think about a game first, then tap 👀 to see its Bovada moneyline, and tap "
     "the side that looks too easy to pass up. It's logged at the price on the "
     "button. ↩️ Undo & re-pick fixes a mis-tap before puck drop.\n\n"
+    "🆕 When Bovada posts lines for new games, Pell sends them to you with the "
+    "lines hidden, the same way (never between 11 PM and 9 AM).\n\n"
     "/picks shows everyone's picks. Someone else's pick shows only on games "
     "you've revealed, picked, or that have started, so it never gives a line "
     "away.\n\n"
@@ -160,21 +175,35 @@ class PellBot:
                 self._fetched_at = time.monotonic()
             return self._present
 
-    def board(self, user_id: int, present: set[str]) -> tuple[str, Any, list[Game]]:
+    def board(
+        self, user_id: int, present: set[str], alert_message: int | None = None
+    ) -> tuple[str, Any, list[Game]]:
+        """/bait's board, or with ``alert_message`` that 🆕 alert's games."""
         now = utc_now()
-        games = self.store.games_between(*board_window(now, EASTERN))
+        games = (
+            self.store.alert_games(user_id, alert_message)
+            if alert_message is not None
+            else self.store.games_between(*board_window(now, EASTERN))
+        )
         ids = [game.id for game in games]
         revealed = self.store.revealed_ids(user_id)
         picks = self.store.picks_for(user_id, ids)
         others = self.store.others_picks(user_id, ids)
+        render = format_new_games if alert_message is not None else format_board
         return (
-            format_board(games, present, revealed, picks, now, EASTERN, others),
-            board_keyboard(games, present, revealed, picks, now),
+            render(games, present, revealed, picks, now, EASTERN, others),
+            board_keyboard(
+                games, present, revealed, picks, now, "a" if alert_message is not None else ""
+            ),
             games,
         )
 
-    async def _redraw(self, query: Any, user_id: int, present: set[str]) -> None:
-        text, keyboard, _ = self.board(user_id, present)
+    async def _redraw(
+        self, query: Any, user_id: int, present: set[str], alert: bool = False
+    ) -> None:
+        text, keyboard, _ = self.board(
+            user_id, present, query.message.message_id if alert else None
+        )
         try:
             await query.edit_message_text(text, reply_markup=keyboard)
         except BadRequest as error:
@@ -289,11 +318,13 @@ class PellBot:
             log.info("Members not edited: %s", error)
 
     async def show(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        """👀: reveal one game's line (or every hidden one, ``*``) to you."""
+        """👀: reveal one game's line (or every hidden one, ``*``) to you, on
+        the board (``show``) or a 🆕 alert (``ashow``)."""
         del context
         query = update.callback_query
         user_id = update.effective_user.id
-        _, event_id = str(query.data).split(":", 1)
+        action, event_id = str(query.data).split(":", 1)
+        alert = action == "ashow"
         try:
             present = await self.refresh()
         except Exception as error:
@@ -301,7 +332,9 @@ class PellBot:
             await query.answer(f"Couldn't load NHL lines: {error}"[:200], show_alert=True)
             return
         now = utc_now()
-        _, _, games = self.board(user_id, present)
+        _, _, games = self.board(
+            user_id, present, query.message.message_id if alert else None
+        )
         targets = [
             game
             for game in games
@@ -309,15 +342,16 @@ class PellBot:
         ]
         if not targets:
             await query.answer("That game has started or is off the board.", show_alert=True)
-            await self._redraw(query, user_id, present)
+            await self._redraw(query, user_id, present, alert)
             return
         await query.answer()
         for game in targets:
             self.store.reveal(user_id, game, now)
-        await self._redraw(query, user_id, present)
+        await self._redraw(query, user_id, present, alert)
 
     async def pick(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        """A side tapped on the board (``pick``) or after an undo (``repick``)."""
+        """A side tapped on the board (``pick``), a 🆕 alert (``apick``), or
+        after an undo (``repick``)."""
         del context
         query = update.callback_query
         user_id = update.effective_user.id
@@ -332,8 +366,8 @@ class PellBot:
         game = self.store.game(event_id)
         if game is None or not is_open(game, present, now):
             await query.answer("That game has started or is off the board.", show_alert=True)
-            if action == "pick":
-                await self._redraw(query, user_id, present)
+            if action != "repick":
+                await self._redraw(query, user_id, present, action == "apick")
             return
         pick = self.store.record_pick(user_id, game, side, int(raw_price), game.price(side), now)
         if pick is None:
@@ -349,7 +383,7 @@ class PellBot:
         if action == "repick":
             await query.edit_message_text(text, reply_markup=undo_keyboard(pick))
             return
-        await self._redraw(query, user_id, present)
+        await self._redraw(query, user_id, present, action == "apick")
         await query.message.reply_text(text, reply_markup=undo_keyboard(pick))
 
     async def undo(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -379,6 +413,65 @@ class PellBot:
             text + " Pick again at Bovada's current price:",
             reply_markup=InlineKeyboardMarkup([side_buttons(game, "repick")]),
         )
+
+    # --- 🆕 alerts ---------------------------------------------------------
+
+    def quiet(self, user_id: int, now: Any) -> bool:
+        zone = PACIFIC if user_id == self.owner_id else EASTERN
+        hour = now.astimezone(zone).hour
+        return hour >= QUIET_START_HOUR or hour < QUIET_END_HOUR
+
+    async def alert_job(self, context: ContextTypes.DEFAULT_TYPE) -> None:
+        try:
+            await self.alerts(context.bot)
+        except Exception:
+            log.exception("New-game alerts failed")
+
+    async def alerts(self, bot: Any) -> int:
+        """Poll Bovada, batch newly posted games, and send each member who is
+        outside quiet hours the games they haven't seen. Returns messages sent."""
+        present = await self.refresh(force=True)
+        now = utc_now()
+        _, end = board_window(now, EASTERN)
+        open_games = [
+            game
+            for game in self.store.games_between(now, end)
+            if is_open(game, present, now)
+        ]
+        if self.store.note_new_games(open_games, now):
+            log.info("New NHL games with lines found")
+        self.store.close_batch(now, BATCH_QUIET, BATCH_LONGEST)
+        sent = 0
+        for member in self.store.members():
+            user_id = member["user_id"]
+            if self.quiet(user_id, now):
+                continue
+            games = [
+                game
+                for game in self.store.alert_candidates(user_id)
+                if is_open(game, present, now)
+            ]
+            if not games:
+                continue
+            ids = [game.id for game in games]
+            text = format_new_games(
+                games, present, set(), {}, now, EASTERN,
+                self.store.others_picks(user_id, ids),
+            )
+            keyboard = board_keyboard(games, present, set(), {}, now, "a")
+            try:
+                message = await bot.send_message(user_id, text, reply_markup=keyboard)
+            except Forbidden as error:
+                # Blocked the bot or never started it: don't retry these games.
+                log.warning("New-game alert to %s refused: %s", user_id, error)
+                self.store.record_alert(user_id, ids, None, now)
+                continue
+            except TelegramError as error:
+                log.warning("New-game alert to %s failed, retrying later: %s", user_id, error)
+                continue
+            self.store.record_alert(user_id, ids, message.message_id, now)
+            sent += 1
+        return sent
 
     # --- grading ----------------------------------------------------------
 
@@ -454,6 +547,9 @@ class PellBot:
             first=60,
             name="pell-grade",
         )
+        application.job_queue.run_repeating(
+            self.alert_job, interval=POLL_INTERVAL_S, first=45, name="pell-alerts"
+        )
 
     def application(self) -> Application:
         application = (
@@ -475,8 +571,8 @@ class PellBot:
                 CommandHandler(name, self.authorized(handler, owner_only=True))
             )
         for pattern, handler, owner_only in (
-            (r"^show:", self.show, False),
-            (r"^(re)?pick:", self.pick, False),
+            (r"^a?show:", self.show, False),
+            (r"^(re|a)?pick:", self.pick, False),
             (r"^undo:", self.undo, False),
             (r"^remove:", self.remove, True),
         ):

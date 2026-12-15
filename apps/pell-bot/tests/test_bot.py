@@ -368,3 +368,146 @@ def test_profit():
     assert profit(-120, True) == pytest.approx(0.8333, abs=1e-3)
     assert profit(150, True) == 1.5
     assert profit(-300, False) == -1.0
+
+
+# --- 🆕 alerts --------------------------------------------------------------
+
+
+class FakeTelegram:
+    def __init__(self, refuse=()):
+        self.sent = []
+        self.refuse = set(refuse)
+
+    async def send_message(self, chat_id, text, reply_markup=None):
+        from telegram.error import Forbidden
+
+        if chat_id in self.refuse:
+            raise Forbidden("blocked")
+        self.sent.append((chat_id, text, reply_markup))
+        return SimpleNamespace(message_id=100 + len(self.sent))
+
+
+def at(monkeypatch, moment):
+    monkeypatch.setattr(bot_module, "utc_now", lambda: moment)
+
+
+# 17:00 UTC is 9 AM Pacific and noon Eastern: everyone is awake.
+NEW_GAME = Game("4", "Seattle Kraken", "Nashville Predators", NOW + timedelta(hours=10), 140, -165)
+
+
+def seeded(pell, monkeypatch):
+    add_member(pell)
+    telegram = FakeTelegram()
+    at(monkeypatch, NOW)
+    assert asyncio.run(pell.alerts(telegram)) == 0  # first run: seed only
+    return telegram
+
+
+def test_first_run_only_seeds(pell, monkeypatch):
+    telegram = seeded(pell, monkeypatch)
+    at(monkeypatch, NOW + timedelta(hours=2))
+    assert asyncio.run(pell.alerts(telegram)) == 0
+    assert telegram.sent == []
+
+
+def test_new_game_is_batched_then_sent_hidden_to_every_member(pell, monkeypatch):
+    telegram = seeded(pell, monkeypatch)
+    pell.feed.games.append(NEW_GAME)
+    at(monkeypatch, NOW + timedelta(minutes=5))
+    assert asyncio.run(pell.alerts(telegram)) == 0  # batch still open
+    at(monkeypatch, NOW + timedelta(minutes=20))
+    assert asyncio.run(pell.alerts(telegram)) == 2
+    assert {chat for chat, _, _ in telegram.sent} == {OWNER, SAM}
+    _, text, markup = telegram.sent[0]
+    assert text.startswith("🆕 New NHL bait to consider (1 game).")
+    assert "Seattle Kraken @ Nashville Predators: 🙈 line hidden" in text
+    assert "+140" not in text and "Panthers" not in text
+    assert buttons(markup) == [("👀 Kraken @ Predators", "ashow:4")]
+    # Each game is announced once.
+    at(monkeypatch, NOW + timedelta(minutes=40))
+    assert asyncio.run(pell.alerts(telegram)) == 0
+
+
+def test_batch_closes_an_hour_after_its_first_game(pell, monkeypatch):
+    telegram = seeded(pell, monkeypatch)
+    pell.feed.games.append(NEW_GAME)
+    for minutes in (5, 15, 25, 35, 45, 55):
+        pell.feed.games.append(
+            Game(f"n{minutes}", "Boston Bruins", f"Team {minutes}", NOW + timedelta(hours=10), 100, -120)
+        )
+        at(monkeypatch, NOW + timedelta(minutes=minutes))
+        assert asyncio.run(pell.alerts(telegram)) == 0
+    at(monkeypatch, NOW + timedelta(minutes=65))
+    assert asyncio.run(pell.alerts(telegram)) == 2
+    assert "(7 games)" in telegram.sent[0][1]
+
+
+def test_reveal_and_pick_from_an_alert(pell, monkeypatch):
+    telegram = seeded(pell, monkeypatch)
+    pell.feed.games.append(NEW_GAME)
+    at(monkeypatch, NOW + timedelta(minutes=5))
+    asyncio.run(pell.alerts(telegram))
+    at(monkeypatch, NOW + timedelta(minutes=20))
+    asyncio.run(pell.alerts(telegram))
+    message_id = next(i for i, (chat, _, _) in enumerate(telegram.sent, 101) if chat == OWNER)
+
+    def tap(data):
+        replies = []
+        query = SimpleNamespace(
+            data=data,
+            message=SimpleNamespace(
+                message_id=message_id,
+                reply_text=AsyncMock(side_effect=lambda text, reply_markup=None: replies.append(text)),
+            ),
+            answer=AsyncMock(),
+            edit_message_text=AsyncMock(),
+        )
+        update = update_for(OWNER)
+        update.callback_query = query
+        asyncio.run(pell.authorized(pell.show if "show" in data else pell.pick)(update, SimpleNamespace()))
+        return query, replies
+
+    query, _ = tap("ashow:4")
+    text = edited(query)
+    assert text.startswith("🆕") and "Kraken +140 / Predators -165" in text
+    assert "Panthers" not in text  # only the alert's games, not the whole board
+    assert buttons(query.edit_message_text.call_args.kwargs["reply_markup"]) == [
+        ("Kraken +140", "apick:a:140:4"),
+        ("Predators -165", "apick:h:-165:4"),
+    ]
+    query, replies = tap("apick:a:140:4")
+    assert "🎣 Kraken +140" in edited(query) and edited(query).startswith("🆕")
+    assert "Bait logged: Kraken ML +140" in replies[0]
+    assert pell.store.picks_for(OWNER, ["4"])["4"]["price"] == 140
+
+
+def test_quiet_hours_pacific_for_owner_eastern_for_others(pell, monkeypatch):
+    telegram = seeded(pell, monkeypatch)
+    pell.feed.games.append(Game("5", "Dallas Stars", "Vegas Golden Knights", NOW + timedelta(days=1, hours=6), 105, -125))
+    # 07:00 UTC Dec 15 = 11 PM Pacific (owner quiet), 2 AM Eastern (Sam quiet).
+    night = datetime(2026, 12, 15, 7, 0, tzinfo=UTC)
+    at(monkeypatch, night)
+    asyncio.run(pell.alerts(telegram))
+    at(monkeypatch, night + timedelta(minutes=20))
+    assert asyncio.run(pell.alerts(telegram)) == 0
+    # 14:00 UTC = 9 AM Eastern (Sam awake), 6 AM Pacific (owner still quiet).
+    at(monkeypatch, datetime(2026, 12, 15, 14, 0, tzinfo=UTC))
+    assert asyncio.run(pell.alerts(telegram)) == 1
+    assert telegram.sent[-1][0] == SAM
+    # 17:00 UTC = 9 AM Pacific: the owner gets it now.
+    at(monkeypatch, datetime(2026, 12, 15, 17, 0, tzinfo=UTC))
+    assert asyncio.run(pell.alerts(telegram)) == 1
+    assert telegram.sent[-1][0] == OWNER
+
+
+def test_alert_skips_revealed_and_blocked(pell, monkeypatch):
+    telegram = seeded(pell, monkeypatch)
+    telegram.refuse = {SAM}
+    pell.feed.games.append(NEW_GAME)
+    at(monkeypatch, NOW + timedelta(minutes=5))
+    asyncio.run(pell.alerts(telegram))
+    pell.store.reveal(OWNER, NEW_GAME, NOW + timedelta(minutes=6))
+    at(monkeypatch, NOW + timedelta(minutes=20))
+    assert asyncio.run(pell.alerts(telegram)) == 0
+    # Sam blocked the bot: recorded, never retried.
+    assert pell.store.alert_candidates(SAM) == []

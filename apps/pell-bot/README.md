@@ -4,8 +4,8 @@ Private Telegram bot (display name **Pell**) for logging NHL moneyline sides
 that look too easy to pass up, so the kinds of "easy" picks that lose show up
 over time. It is Bell's bait tracker (`apps/decision-helper-bot`) cut down to
 the hidden-line flow, for the NHL and moneylines only. No voice notes, no
-Claude calls. The only unprompted message tells an inviter that someone
-joined.
+Claude calls. Unprompted, it only sends 🆕 new-game alerts and tells an
+inviter that someone joined.
 
 ## Members
 
@@ -35,6 +35,18 @@ joined.
   **↩️ Undo & re-pick** until puck drop. One pick per game.
 - Started games, and games with no Bovada moneyline (not posted or pulled,
   shown as "off the board"), have no buttons.
+- **🆕 New games.** Bovada is read every 5 minutes (`pell-alerts` job). A
+  game in the board's window that gets a moneyline for the first time is
+  batched. A batch goes out once no new game has appeared for 15 minutes, or
+  an hour after its first game, as one message per member: lines hidden, a
+  👀 button per game (`ashow:`), and the sides once revealed (`apick:`).
+  Tapping redraws only that alert's games. Each member gets each game once.
+  Skipped: games first seen before they joined, games they already revealed
+  or picked, and games that started or were pulled. Quiet hours are
+  11 PM–9 AM: Pacific for the owner, Eastern for everyone else. Alerts wait
+  and go out at 9 AM. The first run only seeds the games already posted
+  (`new_games.seeded`). A member who blocked the bot is recorded once and not
+  retried.
 - `/stats`: your own record and units (1 unit per pick at the price taken) overall, by
   price range and home or road, the last 10 graded picks, and pending picks.
 
@@ -48,7 +60,7 @@ joined.
   10 minutes for picks whose game started 2.5+ hours ago. Overtime and
   shootouts count. Postponed or canceled games are `void`.
 - State: `/var/lib/pell-bot/pell.db` (SQLite: `games`, `users`, `invites`,
-  and per-member `reveals` and `picks`), owned by `receptionist-agent`. A
+  `new_games`, and per-member `reveals`, `picks` and `alerts`), owned by `receptionist-agent`. A
   database from before members existed is migrated to the owner on start.
 
 ## Install

@@ -186,28 +186,48 @@ def board_keyboard(
     revealed: set[str],
     picks: dict[str, dict[str, Any]],
     now: datetime,
+    prefix: str = "",
 ) -> InlineKeyboardMarkup:
     """👀 for each hidden open game, its two sides once revealed, nothing
-    once picked, started or off the board."""
+    once picked, started or off the board. ``prefix`` 'a' marks the buttons
+    of a 🆕 alert, so a tap redraws the alert instead of a board."""
     rows = []
     hidden = 0
     for game in games:
         if game.id in picks or not is_open(game, present, now):
             continue
         if game.id in revealed:
-            rows.append(side_buttons(game))
+            rows.append(side_buttons(game, f"{prefix}pick"))
         else:
             hidden += 1
             rows.append(
                 [
                     InlineKeyboardButton(
-                        f"👀 {matchup(game)}", callback_data=f"show:{game.id}"[:64]
+                        f"👀 {matchup(game)}", callback_data=f"{prefix}show:{game.id}"[:64]
                     )
                 ]
             )
     if hidden > 1:
-        rows.append([InlineKeyboardButton("👀 Reveal all", callback_data="show:*")])
+        rows.append([InlineKeyboardButton("👀 Reveal all", callback_data=f"{prefix}show:*")])
     return InlineKeyboardMarkup(rows)
+
+
+def format_new_games(
+    games: list[Game],
+    present: set[str],
+    revealed: set[str],
+    picks: dict[str, dict[str, Any]],
+    now: datetime,
+    eastern: tzinfo,
+    others: dict[str, list[dict[str, Any]]] | None = None,
+) -> str:
+    """The 🆕 alert: the board's lines for just these games."""
+    lines = format_board(games, present, revealed, picks, now, eastern, others).split("\n")
+    lines[0] = (
+        f"🆕 New NHL bait to consider ({len(games)} game{'s' if len(games) != 1 else ''}). "
+        "Think about each game, then tap 👀 to see its line:"
+    )
+    return "\n".join(lines)
 
 
 def format_confirmation(

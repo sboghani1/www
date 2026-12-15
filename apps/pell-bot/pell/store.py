@@ -37,6 +37,24 @@ CREATE TABLE IF NOT EXISTS users (
     joined_at TEXT NOT NULL,
     active INTEGER NOT NULL DEFAULT 1
 );
+-- Games announced as 🆕: first seen with a moneyline inside the board's
+-- window. ``ready_at`` is when the batch closed; ``seeded`` games were already
+-- posted when alerts started and are never announced.
+CREATE TABLE IF NOT EXISTS new_games (
+    event_id TEXT PRIMARY KEY,
+    first_seen_at TEXT NOT NULL,
+    ready_at TEXT,
+    seeded INTEGER NOT NULL DEFAULT 0
+);
+-- Which member was sent which 🆕 game, and in which message (NULL when
+-- Telegram refused it, for example a member who blocked the bot).
+CREATE TABLE IF NOT EXISTS alerts (
+    user_id INTEGER NOT NULL,
+    event_id TEXT NOT NULL,
+    message_id INTEGER,
+    sent_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, event_id)
+);
 -- Single-use invite codes, valid for INVITE_TTL.
 CREATE TABLE IF NOT EXISTS invites (
     code TEXT PRIMARY KEY,
@@ -257,6 +275,84 @@ class Store:
                 (user_id, name, username, invite["created_by"], timestamp(now)),
             )
         return int(invite["created_by"])
+
+    # --- 🆕 alerts ---------------------------------------------------------
+
+    def note_new_games(self, games: Iterable[Game], now: datetime) -> int:
+        """Record games seen with a line for the first time. The very first
+        call only seeds what's already posted. Returns how many are new."""
+        with self.connect() as db:
+            seeding = db.execute("SELECT 1 FROM new_games LIMIT 1").fetchone() is None
+            before = db.total_changes
+            db.executemany(
+                "INSERT OR IGNORE INTO new_games (event_id, first_seen_at, ready_at, seeded) "
+                "VALUES (?, ?, ?, ?)",
+                [
+                    (g.id, timestamp(now), timestamp(now) if seeding else None, int(seeding))
+                    for g in games
+                ],
+            )
+            return 0 if seeding else db.total_changes - before
+
+    def close_batch(self, now: datetime, quiet: timedelta, longest: timedelta) -> bool:
+        """Close the pending batch once no new game appeared for ``quiet``,
+        or ``longest`` after its first game."""
+        with self.connect() as db:
+            first, last = db.execute(
+                "SELECT MIN(first_seen_at), MAX(first_seen_at) FROM new_games "
+                "WHERE ready_at IS NULL"
+            ).fetchone()
+            if first is None:
+                return False
+            if now - parse_timestamp(last) < quiet and now - parse_timestamp(first) < longest:
+                return False
+            db.execute(
+                "UPDATE new_games SET ready_at=? WHERE ready_at IS NULL", (timestamp(now),)
+            )
+        return True
+
+    def alert_candidates(self, user_id: int) -> list[Game]:
+        """Announced games this member hasn't been sent, revealed or picked,
+        first seen after they joined."""
+        with self.connect() as db:
+            rows = db.execute(
+                """
+                SELECT games.* FROM new_games
+                JOIN games ON games.event_id=new_games.event_id
+                JOIN users ON users.user_id=?
+                WHERE new_games.ready_at IS NOT NULL AND new_games.seeded=0
+                  AND new_games.first_seen_at>=users.joined_at
+                  AND NOT EXISTS (SELECT 1 FROM alerts a
+                                  WHERE a.user_id=users.user_id AND a.event_id=games.event_id)
+                  AND NOT EXISTS (SELECT 1 FROM reveals r
+                                  WHERE r.user_id=users.user_id AND r.event_id=games.event_id)
+                  AND NOT EXISTS (SELECT 1 FROM picks p
+                                  WHERE p.user_id=users.user_id AND p.event_id=games.event_id)
+                ORDER BY games.start, games.away
+                """,
+                (user_id,),
+            ).fetchall()
+        return [_game(row) for row in rows]
+
+    def record_alert(
+        self, user_id: int, event_ids: Iterable[str], message_id: int | None, now: datetime
+    ) -> None:
+        with self.connect() as db:
+            db.executemany(
+                "INSERT OR REPLACE INTO alerts (user_id, event_id, message_id, sent_at) "
+                "VALUES (?, ?, ?, ?)",
+                [(user_id, event_id, message_id, timestamp(now)) for event_id in event_ids],
+            )
+
+    def alert_games(self, user_id: int, message_id: int) -> list[Game]:
+        """The games in one of this member's 🆕 messages."""
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT games.* FROM alerts JOIN games ON games.event_id=alerts.event_id "
+                "WHERE alerts.user_id=? AND alerts.message_id=? ORDER BY games.start, games.away",
+                (user_id, message_id),
+            ).fetchall()
+        return [_game(row) for row in rows]
 
     # --- reveals ----------------------------------------------------------
 
