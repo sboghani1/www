@@ -225,7 +225,8 @@ receptionist's Opus agent, not with API billing:
    and juice changes stay quiet, and a new tap resets the baseline.
    The alert is asked as a guess first (🔼/🔽 which way did it move?) with
    the new number hidden; the answer shows ✅/❌, both numbers, and the
-   take-again / 🙅 buttons, and is stored in `spread_guesses` with
+   take-again / 🙅 buttons (only spreads are compared: while Bovada shows just
+   a moneyline, labelled "ML", there is no move), and is stored in `spread_guesses` with
    `source='bait'` (graded from the last number you saw, so a question
    replaced before you answered doesn't count its hidden number as seen).
    **Bovada only since 2026-12-09:** the Odds API key expired, so the

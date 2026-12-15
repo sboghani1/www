@@ -121,13 +121,13 @@ def test_board_shows_nba_sides_and_a_tap_logs_the_bait(tmp_path: Path) -> None:
     reveal_all(bot, chat)
     board = show_board(bot, chat)
     assert "Boston Celtics @ Los Angeles Lakers: Celtics -5.5 / Lakers +5.5, o/u 228.5" in board.text
-    assert "Utah Jazz @ Denver Nuggets: Jazz pk / Nuggets pk" in board.text
+    assert "Utah Jazz @ Denver Nuggets: Jazz ML / Nuggets ML" in board.text
     assert "Bills" not in board.text
     assert buttons(board.reply_markup) == {
         "Celtics -5.5": "bait:a:-5.5:nba-a",
         "Lakers +5.5": "bait:h:5.5:nba-a",
-        "Jazz pk": "bait:a:ml:nba-b",
-        "Nuggets pk": "bait:h:ml:nba-b",
+        "Jazz ML": "bait:a:ml:nba-b",
+        "Nuggets ML": "bait:h:ml:nba-b",
     }
 
     query = tap(bot, bot.bait_take, "bait:h:5.5:nba-a", chat)
@@ -290,7 +290,7 @@ def test_bait_closes_at_tip_then_is_graded_and_summarized(tmp_path: Path) -> Non
     assert "• final take per game: 1-1 (50%)" in report
     assert "• re-take, chased a worse number: 0-1 (0%)" in report
     assert "• favorite 3.5-6.5: 1-0 (100%)" in report
-    assert "• pick'em: 1-0 (100%)" in report
+    assert "• moneyline only: 1-0 (100%)" in report
     assert "• market moved toward your side: 1-1 (50%)" in report
     assert "• ⭐ Better stars: 1-0 (100%)" in report
     assert "❌" in report and "[re-take]" in report
@@ -572,7 +572,7 @@ def test_undo_and_repick_removes_only_the_latest_bait_and_offers_the_sides_again
     only = chat.sent[-1]
     tap(bot, bot.bait_undo, buttons(only.reply_markup)["↩️ Undo & re-pick"], chat)
     assert bot.baits.game_history("nba-b") == [] and bot.baits.watch("nba-b") is None
-    assert buttons(chat.sent[-1].reply_markup) == {"Jazz pk": "baitre:a:ml:nba-b", "Nuggets pk": "baitre:h:ml:nba-b"}
+    assert buttons(chat.sent[-1].reply_markup) == {"Jazz ML": "baitre:a:ml:nba-b", "Nuggets ML": "baitre:h:ml:nba-b"}
     query = tap(bot, bot.bait_undo, buttons(only.reply_markup)["↩️ Undo & re-pick"], chat)
     assert query.answer.await_args.args[0] == "Already removed."
 
@@ -800,9 +800,9 @@ def test_revealing_one_game_keeps_the_others_hidden(tmp_path: Path) -> None:
     asyncio.run(bot.bait_show(SimpleNamespace(callback_query=query), SimpleNamespace()))
     text = query.edit_message_text.await_args.args[0]
     assert "Boston Celtics @ Los Angeles Lakers: 🙈 line hidden" in text
-    assert "Utah Jazz @ Denver Nuggets: Jazz pk / Nuggets pk" in text
+    assert "Utah Jazz @ Denver Nuggets: Jazz ML / Nuggets ML" in text
     assert buttons(query.edit_message_text.await_args.kwargs["reply_markup"]) == {
-        "👀 Celtics @ Lakers": "baitshow:nba-a", "Jazz pk": "baitre:a:ml:nba-b", "Nuggets pk": "baitre:h:ml:nba-b"}
+        "👀 Celtics @ Lakers": "baitshow:nba-a", "Jazz ML": "baitre:a:ml:nba-b", "Nuggets ML": "baitre:h:ml:nba-b"}
 
 
 def test_bait_board_hides_unrevealed_lines_and_shares_reveals_with_announcements(tmp_path: Path) -> None:
@@ -828,8 +828,8 @@ def test_bait_board_hides_unrevealed_lines_and_shares_reveals_with_announcements
     # And revealing on /bait redraws the board with that game's sides.
     query = tap(bot, bot.bait_board_show, "baitshowb:nba-b", chat)
     redrawn = query.edit_message_text.await_args
-    assert "Utah Jazz @ Denver Nuggets: Jazz pk / Nuggets pk" in redrawn.args[0]
-    assert buttons(redrawn.kwargs["reply_markup"])["Jazz pk"] == "bait:a:ml:nba-b"
+    assert "Utah Jazz @ Denver Nuggets: Jazz ML / Nuggets ML" in redrawn.args[0]
+    assert buttons(redrawn.kwargs["reply_markup"])["Jazz ML"] == "bait:a:ml:nba-b"
     assert bot.baits.revealed_ids(["nba-a", "nba-b"]) == {"nba-a", "nba-b"}
 
 
@@ -913,3 +913,35 @@ def test_bait_covers_two_days_out_and_skips_sheet_only_copies_unless_espn_failed
         assert {event.id for event in asyncio.run(bot.bait_events())} == {"nba-sat", "sheet-x"}
     finally:
         bot_module.utc_now = original
+
+
+def test_a_pulled_spread_with_only_a_moneyline_up_is_not_a_move(tmp_path: Path) -> None:
+    now = datetime.now(UTC)
+    bot = bait_bot(tmp_path, now)
+    bot._bot = SimpleNamespace(send_message=AsyncMock())
+    chat = Chat()
+    tap(bot, bot.bait_take, "bait:a:-5.5:nba-a", chat)  # Celtics -5.5
+
+    def run_check(markets):
+        event = MarketEvent(**{**nba_slate(now)[0].__dict__, "markets": markets})
+        bot.lines.events = [event, nba_slate(now)[1]]
+        bot.espn.started = list(bot.lines.events)
+        with bot.store.connect() as connection:
+            connection.execute("UPDATE bait_watch SET next_check_at=?", (timestamp(now - timedelta(minutes=1)),))
+            connection.commit()
+        asyncio.run(bot.check_baited_lines())
+
+    # Bovada pulls the spread but keeps the moneyline: no question.
+    run_check({"winner:Boston Celtics": MarketQuote(None, -225, 1), "winner:Los Angeles Lakers": MarketQuote(None, 185, 1)})
+    bot._bot.send_message.assert_not_awaited()
+    # A pass while only the moneyline is up is labelled ML, not pk.
+    tap(bot, bot.bait_latest, "baitline:nba-a", chat)
+    assert "now Celtics ML (-225)" in chat.sent[-1].text
+    tap(bot, bot.bait_take, buttons(chat.sent[-1].reply_markup)["🙅 Not tempted anymore"], chat)
+    assert chat.sent[-1].text.startswith("🙅 Not tempted anymore: Celtics ML (-225)")
+    # The spread returns half a point off the -5.5 you saw: still no question.
+    run_check(nba_slate(now, celtics_spread=-6)[0].markets)
+    bot._bot.send_message.assert_not_awaited()
+    run_check(nba_slate(now, celtics_spread=-6.5)[0].markets)  # a full point from -5.5
+    assert "You passed on Celtics ML (-225)" in bot._bot.send_message.await_args.args[1]
+    assert "Last you saw: Celtics -5.5." in bot._bot.send_message.await_args.args[1]

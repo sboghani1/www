@@ -123,11 +123,12 @@ def has_line(event: MarketEvent) -> bool:
 
 
 def side_label(team: str, pick_type: str, line: float | None) -> str:
-    """'Celtics -5.5', 'Lakers pk' (a 0 spread or no spread at all)."""
+    """'Celtics -5.5', 'Lakers pk' (a 0 spread), 'Lakers ML' (no spread up,
+    only the moneyline: not a pick'em, which a -225 price is far from)."""
     short = team.split()[-1]
-    if pick_type == "spread" and line:
-        return f"{short} {line:+g}"
-    return f"{short} pk"
+    if pick_type == "spread":
+        return f"{short} {line:+g}" if line else f"{short} pk"
+    return f"{short} ML"
 
 
 DEFAULT_BOOK = "Bovada"  # the forwarder's sheet
@@ -758,24 +759,36 @@ def _stamp(value: datetime | None) -> str | None:
     return timestamp(value) if value is not None else None
 
 
+def seen_spread(
+    history: list[dict[str, Any]], watch: dict[str, Any] | None, selection: str
+) -> float | None:
+    """The last spread you saw for ``selection``: the last alert's, else
+    your latest bait row that had a spread (a moneyline-only row has none)."""
+    if watch is not None and watch["alert_line"] is not None:
+        return watch["alert_line"]
+    for row in reversed(history):
+        if row["pick_type"] == "spread" and row["line"] is not None:
+            return row["line"] if row["selection"] == selection else -row["line"]
+    return None
+
+
 def scheduled_move(
-    event: MarketEvent, last: dict[str, Any], watch: dict[str, Any] | None
+    event: MarketEvent,
+    last: dict[str, Any],
+    watch: dict[str, Any] | None,
+    history: list[dict[str, Any]] | None = None,
 ) -> float | None:
     """The current spread of the last bait's side when it moved at least a
-    full point from the last number you saw (the last alert's, else the last
-    bait row's); otherwise None."""
+    full point from the last spread you saw; otherwise None. Only spreads are
+    compared: while the book shows just a moneyline (spread pulled, or never
+    posted) there is no move to report."""
     pick_type, line, _ = side_quote(event, last["selection"])
-    current = spread_point(pick_type, line)
-    if pick_type == "winner" and event.markets.get(f"winner:{last['selection']}") is None:
-        return None  # the book has no line for the game right now
-    seen = (
-        watch["alert_line"]
-        if watch is not None and watch["alert_line"] is not None
-        else spread_point(last["pick_type"], last["line"])
-    )
-    if current is None or seen is None or abs(current - seen) < ALERT_MOVE:
+    if pick_type != "spread" or line is None:
         return None
-    return current
+    seen = seen_spread(history or [last], watch, last["selection"])
+    if seen is None or abs(line - seen) < ALERT_MOVE:
+        return None
+    return line
 
 
 def line_path(
@@ -1130,7 +1143,9 @@ def _record(results: Counter) -> str:
 
 def _spread_bucket(bait: dict[str, Any]) -> str:
     line = bait["line"]
-    if bait["pick_type"] != "spread" or not line:
+    if bait["pick_type"] != "spread":
+        return "moneyline only"
+    if not line:
         return "pick'em"
     size = abs(line)
     role = "favorite" if line < 0 else "underdog"

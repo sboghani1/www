@@ -31,6 +31,7 @@ from telegram.ext import (
 
 from .bait import (
     ALERT_MOVE,
+    seen_spread,
     spread_point,
     book_of,
     encode_line,
@@ -2409,7 +2410,7 @@ class DecisionBot:
             game = f"{last['away_team']} @ {last['home_team']}"
             verb = "took" if last["action"] == "take" else "passed on"
             lines: list[str] = []
-            moved = scheduled_move(event, last, watch) if event is not None else None
+            moved = scheduled_move(event, last, watch, history) if event is not None else None
             if moved is not None:
                 pick_type, line, price = side_quote(event, last["selection"])
                 now_label = describe_bait(
@@ -2488,7 +2489,7 @@ class DecisionBot:
                 self.baits.checked(watch["event_id"])
                 continue
             last = history[-1]
-            moved = scheduled_move(event, last, watch)
+            moved = scheduled_move(event, last, watch, history)
             if moved is None:
                 self.baits.checked(watch["event_id"])
                 continue
@@ -2499,11 +2500,9 @@ class DecisionBot:
             seen = (
                 pending["prev_line"]
                 if pending is not None and pending["source"] == "bait"
-                else watch["alert_line"]
-                if watch["alert_line"] is not None
-                else spread_point(last["pick_type"], last["line"])
+                else seen_spread(history, watch, last["selection"])
             )
-            if abs(moved - seen) < ALERT_MOVE:
+            if seen is None or abs(moved - seen) < ALERT_MOVE:
                 continue  # back near the number you saw; the open question stands
             row, replaced = self.guesses.open_guess(
                 {
