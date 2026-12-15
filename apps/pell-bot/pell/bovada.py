@@ -13,7 +13,7 @@ from typing import Any
 
 import httpx
 
-from .models import Game
+from .models import Game, team_key
 
 
 log = logging.getLogger(__name__)
@@ -31,6 +31,24 @@ HEADERS = {
     "Accept-Encoding": "gzip, deflate",
 }
 LEAGUE_LINK = "/hockey/nhl"
+# The NHL block also carries specials such as the "NHL Grand Salami" (listed
+# as "Away Goals @ Home Goals"), so only real teams make a game.
+NHL_TEAMS = frozenset(
+    team_key(name)
+    for name in (
+        "Anaheim Ducks", "Boston Bruins", "Buffalo Sabres", "Calgary Flames",
+        "Carolina Hurricanes", "Chicago Blackhawks", "Colorado Avalanche",
+        "Columbus Blue Jackets", "Dallas Stars", "Detroit Red Wings",
+        "Edmonton Oilers", "Florida Panthers", "Los Angeles Kings",
+        "Minnesota Wild", "Montreal Canadiens", "Nashville Predators",
+        "New Jersey Devils", "New York Islanders", "New York Rangers",
+        "Ottawa Senators", "Philadelphia Flyers", "Pittsburgh Penguins",
+        "San Jose Sharks", "Seattle Kraken", "St. Louis Blues",
+        "Tampa Bay Lightning", "Toronto Maple Leafs", "Utah Mammoth",
+        "Vancouver Canucks", "Vegas Golden Knights", "Washington Capitals",
+        "Winnipeg Jets",
+    )
+)
 
 
 def parse_american(value: Any) -> int | None:
@@ -80,6 +98,9 @@ def parse_games(payload: Any) -> list[Game]:
                     for c in event.get("competitors") or []
                 }
                 away, home = teams[False], teams[True]
+                if team_key(away) not in NHL_TEAMS or team_key(home) not in NHL_TEAMS:
+                    log.debug("Skipping non-game NHL event %s: %s", event.get("id"), event.get("description"))
+                    continue
                 prices = _moneyline(event)
                 games.append(
                     Game(

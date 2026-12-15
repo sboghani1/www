@@ -17,6 +17,7 @@ def test_parse_american():
 
 
 def test_parse_games_keeps_nhl_moneylines_only():
+    # The fixture also has an AHL game and the NHL Grand Salami special.
     games = parse_games(json.loads((FIXTURES / "bovada_hockey.json").read_text()))
     assert [(g.away, g.home) for g in games] == [
         ("Florida Panthers", "Philadelphia Flyers"),

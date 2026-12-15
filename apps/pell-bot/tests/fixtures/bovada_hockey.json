@@ -574,6 +574,54 @@
     ],
     "availableSGP": true,
     "hasStreaming": false
+   },
+   {
+    "id": "34999195",
+    "description": "Away Goals @ Home Goals",
+    "startTime": 1797292800000,
+    "live": false,
+    "competitors": [
+     {
+      "id": "x-1",
+      "name": "Home Goals",
+      "home": true,
+      "shortName": "Home Goals"
+     },
+     {
+      "id": "x-2",
+      "name": "Away Goals",
+      "home": false,
+      "shortName": "Away Goals"
+     }
+    ],
+    "notes": "NHL Grand Salami - 12/15/2026 - All games must go official time",
+    "displayGroups": [
+     {
+      "description": "Game Lines",
+      "markets": [
+       {
+        "description": "Moneyline",
+        "period": {
+         "description": "Game"
+        },
+        "outcomes": [
+         {
+          "description": "Away Goals",
+          "price": {
+           "american": "+142"
+          }
+         },
+         {
+          "description": "Home Goals",
+          "price": {
+           "american": "-167"
+          }
+         }
+        ]
+       }
+      ]
+     }
+    ]
    }
   ]
  },
