@@ -77,6 +77,10 @@ MIN_AUDIO_SHARE = 0.95
 # waited hours for the next timer. A run waits it out with these pauses,
 # capped per run so a lasting block still fails the run. A bot check says
 # nothing about the video, so it never uses up one of the video's attempts.
+# As the check lifts, YouTube can hand out the stream's address and still
+# refuse the stream itself with HTTP 403 (2026-12-19: one minute after a bot
+# check, while every client on both routes stayed blocked); that is the same
+# block and is waited out the same way.
 BOT_CHECK_WAITS = (60, 120, 300, 600, 900)
 BOT_CHECK_BUDGET = 2400  # seconds of waiting per run, across all videos
 PRIVATE_AVAILABILITY = {"subscriber_only", "premium_only", "needs_auth"}
@@ -260,6 +264,16 @@ def is_bot_check(message: str) -> bool:
     video's own age gate and is not one."""
     text = message.casefold().replace("\u2019", "'")
     return "not a bot" in text or "confirm you're" in text
+
+
+def is_passing_block(message: str) -> bool:
+    """A refusal of this server by YouTube rather than a fault of the video:
+    the bot check, or YouTube refusing the audio stream itself (yt-dlp's
+    "unable to download video data: HTTP Error 403")."""
+    text = message.casefold()
+    return is_bot_check(message) or (
+        "unable to download video data" in text and "http error 403" in text
+    )
 
 
 def check_complete(duration: float, reported: float | None) -> None:
@@ -818,7 +832,8 @@ class Runner:
     def download(
         self, url: str, directory: Path
     ) -> tuple[Path, datetime, float | None]:
-        """``download_audio``, waiting out YouTube's passing bot check."""
+        """``download_audio``, waiting out YouTube's passing bot check (or
+        its refusal of the audio stream)."""
         waits = iter(BOT_CHECK_WAITS)
         while True:
             try:
@@ -826,15 +841,20 @@ class Runner:
             except RuntimeError as error:
                 pause = next(waits, None)
                 if (
-                    not is_bot_check(str(error))
+                    not is_passing_block(str(error))
                     or pause is None
                     or pause > self.bot_check_wait_left
                 ):
                     raise
+                kind = (
+                    "bot check"
+                    if is_bot_check(str(error))
+                    else "refused the audio stream (HTTP 403)"
+                )
             for leftover in directory.glob("source.*"):
                 leftover.unlink()
             self.bot_check_wait_left -= pause
-            self.log(f"YouTube bot check; retrying the download in {pause} s")
+            self.log(f"YouTube {kind}; retrying the download in {pause} s")
             self.sleep(pause)
 
     def process(self, candidate: Candidate) -> dict[str, Any]:
@@ -894,7 +914,7 @@ class Runner:
             self.mark(
                 candidate,
                 "failed",
-                spend_attempt=not is_bot_check(message),
+                spend_attempt=not is_passing_block(message),
                 error=message[-500:],
             )
             return {"status": "failed", "error": message[-500:]}

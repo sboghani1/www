@@ -405,3 +405,74 @@ def test_a_bot_check_failure_does_not_use_up_the_videos_attempts(
     monkeypatch.setattr(nba_channel, "download_audio", refused)
     runner.process(candidate)
     assert runner.state["h"]["attempts"] == 1
+
+
+MEDIA_REFUSED = (
+    "Unable to download YouTube audio: ERROR: unable to download video data: "
+    "HTTP Error 403: Forbidden"
+)
+
+
+def test_a_refused_audio_stream_is_waited_out_like_the_bot_check(
+    tmp_path, monkeypatch
+) -> None:
+    from nfl_audio_parser import nba_channel
+
+    # As a bot check lifts, YouTube can hand out the video's stream address
+    # and still refuse the stream itself (HTTP 403) for a while.
+    answers = [RuntimeError(BOT_CHECK), RuntimeError(MEDIA_REFUSED), "ok"]
+
+    def download_audio(url, directory, proxy):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return (directory / "source.m4a", datetime(2026, 12, 5, tzinfo=UTC), 400.0)
+
+    monkeypatch.setattr(nba_channel, "download_audio", download_audio)
+    sleeps: list[float] = []
+    path, _, _ = _runner(tmp_path, sleeps).download("https://example.test/v", tmp_path)
+
+    assert path.name == "source.m4a"
+    assert sleeps == list(nba_channel.BOT_CHECK_WAITS[:2])
+
+
+def test_a_refused_audio_stream_does_not_use_up_the_videos_attempts(
+    tmp_path, monkeypatch
+) -> None:
+    from nfl_audio_parser import nba_channel
+
+    def refused(url, directory, proxy):
+        raise RuntimeError(MEDIA_REFUSED)
+
+    candidate = nba_channel.Candidate(
+        url="https://example.test/v",
+        reference_hash="h",
+        title="t",
+        title_date=date(2026, 12, 19),
+        pickers=("a",),
+        program_name="p",
+    )
+    runner = _runner(tmp_path, [])
+    runner.bot_check_wait_left = 0  # a lasting refusal: fail without waiting
+
+    monkeypatch.setattr(nba_channel, "download_audio", refused)
+    for _ in range(nba_channel.MAX_ATTEMPTS):
+        assert runner.process(candidate)["status"] == "failed"
+    assert runner.state["h"]["attempts"] == 0
+
+
+def test_only_youtubes_refusal_of_the_stream_counts_as_a_passing_block() -> None:
+    from nfl_audio_parser import nba_channel
+
+    assert nba_channel.is_passing_block(MEDIA_REFUSED)
+    assert nba_channel.is_passing_block(BOT_CHECK)
+    assert nba_channel.is_passing_block(HUMAN_CHECK)
+    # A missing video, a 403 from another service, and the age gate are not.
+    assert not nba_channel.is_passing_block(
+        "Unable to download YouTube audio: ERROR: unable to download video data: "
+        "HTTP Error 404: Not Found"
+    )
+    assert not nba_channel.is_passing_block("AssemblyAI HTTP Error 403: Forbidden")
+    assert not nba_channel.is_passing_block(
+        "ERROR: [youtube] abc: Sign in to confirm your age."
+    )
