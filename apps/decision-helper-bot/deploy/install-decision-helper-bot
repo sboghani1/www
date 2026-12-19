@@ -185,6 +185,7 @@ PY
     chmod 0600 "$env_file"
 fi
 
+previous_release="$(readlink -f "$install_root/current" || true)"
 ln -sfn "$release" "$install_root/current.new"
 mv -Tf "$install_root/current.new" "$install_root/current"
 install -m 0644 -o root -g root \
@@ -216,8 +217,15 @@ if [[ -s "$env_file" ]] || systemctl is-active --quiet decision-helper-bot.servi
 fi
 
 current_release="$(readlink -f "$install_root/current")"
-find "$releases" -mindepth 1 -maxdepth 1 -type d -mtime +30 \
-    ! -path "$current_release" -exec rm -rf -- {} +
+# Keep the 3 newest releases, plus the current and the one it replaced if older.
+# Each release carries its own .venv (~500 MB), and with deploys most days an
+# age-only rule (30 days) let about 20 of them pile up, 11 GB.
+mapfile -t old_releases < <(ls -1dt -- "$releases"/*/ | sed 's:/*$::' | tail -n +4)
+for old in "${old_releases[@]}"; do
+    if [[ "$old" != "$current_release" && "$old" != "$previous_release" ]]; then
+        rm -rf -- "$old"
+    fi
+done
 echo "Installed Bell at $current_release."
 if [[ ! -s "$env_file" ]]; then
     echo "Run /usr/local/sbin/configure-decision-helper-bot to set the token."

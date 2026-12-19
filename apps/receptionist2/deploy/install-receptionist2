@@ -162,6 +162,7 @@ fi
 
 ln -sfn "$release/.venv/bin/receptionist2-control" \
     /usr/local/libexec/receptionist2-control
+previous_release="$(readlink -f "$install_root/current" || true)"
 ln -sfn "$release" "$install_root/current.new"
 mv -Tf "$install_root/current.new" "$install_root/current"
 systemctl daemon-reload
@@ -191,3 +192,14 @@ if [[ "$restart_services" == "1" ]]; then
 else
     echo "Receptionist2 $revision installed; services were not restarted."
 fi
+
+# Keep the 3 newest releases, plus the current and the one it replaced (services
+# left unrestarted still run from it). Each release carries its own .venv
+# (~500 MB) and none was ever removed: 22 of them had piled up, 5 GB.
+current_release="$(readlink -f "$install_root/current")"
+mapfile -t old_releases < <(ls -1dt -- "$install_root/releases"/*/ | sed 's:/*$::' | tail -n +4)
+for old in "${old_releases[@]}"; do
+    if [[ "$old" != "$current_release" && "$old" != "$previous_release" ]]; then
+        rm -rf -- "$old"
+    fi
+done
