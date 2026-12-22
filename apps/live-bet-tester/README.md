@@ -136,8 +136,9 @@ live-bet-tester import nfl 401873133 --manual /path/to/observed.json
    live-bet-tester bot
    ```
 
-   In that bot's private DM use `/live`, `/replay`, `/results`. No group,
-   channel or other person can open or answer a card. There are no automatic
+   In the owner's private DM use `/live`, `/replay`, `/results`. Those commands
+   remain DM-only. Private groups can receive explicitly shared two-option
+   practice photos as described below. There are no automatic
    pushes. A live offer expires after two minutes or on replacement; a live
    tap rechecks ESPN halftime. Outages, missing captures and gaps between
    collector polls may correctly yield an empty board. If a watcher stopped
@@ -154,6 +155,34 @@ selection on that same message. No score is revealed or graded. Leave the
 poller running for taps. On restart, use plain `bot` with the same DB.
 The sender reserves each image before delivery. If delivery is uncertain,
 check the private chat; do not resend automatically or use another DB.
+
+### Share the two-option photo with a private group
+
+1. Create a private Telegram **group**, add the intended people yourself,
+   then add the dedicated bot. The bot does not find contacts, invite anyone,
+   or post merely because it was added. A broadcast channel, public group,
+   or channel-linked discussion group cannot be a destination.
+2. As the configured owner (`LIVE_BET_USER_ID`), send `/allowgroup@YourBot`
+   **in that group**, from your personal account. The bot replies with the
+   numeric group ID and tells members what a tap records. Use
+   `/disallowgroup@YourBot` there to stop further sends and taps.
+3. In the owner's **DM with the bot**, reply to its original delivered photo
+   with `/sharepractice GROUP_ID SPORT:EVENT_ID`, e.g. use `nfl:401873139` for
+   Patriots–Chiefs. Check the group ID, image, caption, and options before
+   issuing that command: it posts the photo to that group. No new token or
+   poller is needed. Authorizing a second group is a separate action.
+
+The bot binds the original photo to that game and keeps the existing DM pick.
+For each game, each responder has **one active choice per chat**: selecting
+the other side updates it, and Undo clears only that user's choice in that
+chat. Group taps are acknowledged only to the person tapping; the shared
+keyboard never displays an individual's selection. SQLite table
+`practice_ballots` stores the numeric user and chat IDs, game, photo, option
+number and last pick time (UTC), not names or contact lists. Older DM picks
+had no recorded time and keep a null timestamp until changed. Undo removes
+the active pick; this is not a history of every tap. `/results` is still for
+the graded DM flow, not these ungraded group polls. Each game is sent at
+most once per group, including uncertain attempts.
 
 ## Data and grading
 

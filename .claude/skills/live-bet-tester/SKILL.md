@@ -27,3 +27,7 @@ service as part of a preview.
    `/replay` and `/results`. If asked for a dry run, show the PNG and exact
    keyboard from `preview` instead. Do not send a Telegram message, ask for
    tokens, place a wager, or touch Mel or Bell.
+   For group setup guidance, the owner uses `/allowgroup` in a private group
+   and `/sharepractice` as a reply to the original photo in the bot DM.
+   Group authorization alone does not post a card. Selections and Undo are
+   scoped to each person, game and chat.

@@ -1,4 +1,4 @@
-"""Private chat interface. Unsolicited delivery requires the explicit one-photo send flag."""
+"""Owner DM and explicitly authorized private-group practice photos."""
 import asyncio
 import hashlib
 import os
@@ -27,6 +27,12 @@ def photo_keyboard(card, options, selected=None):
             for i, text in enumerate(options, 1)]
     rows.append([InlineKeyboardButton("Undo", callback_data=f"photo:{card}:undo")])
     return InlineKeyboardMarkup(rows)
+
+
+async def private_group(bot, chat_id):
+    chat = await bot.get_chat(chat_id)
+    return (chat.id == chat_id and chat.type in ("group", "supergroup") and not chat.username
+            and not chat.active_usernames and not chat.linked_chat_id)
 
 
 async def send_photo_once(store, bot, user, path, caption, first, second):
@@ -69,7 +75,9 @@ def configured_app(store, send_practice=None):
         if cmd in {"start", "help"}:
             await msg.reply_text("Halftime practice only; no wagers.\n/live — fresh halftime cards\n"
                                  "/replay — completed games, scores hidden until you pick\n"
-                                 "/results — your last ten choices")
+                                 "/results — your last ten graded choices\n"
+                                 "To share a two-option photo: authorize a private group with /allowgroup, "
+                                 "then reply here to the photo with /sharepractice GROUP_ID SPORT:EVENT_ID.")
         elif cmd == "results":
             await msg.reply_text("\n\n".join(store.recent(user)) or "No practice picks yet.")
         else:
@@ -93,6 +101,47 @@ def configured_app(store, send_practice=None):
                 for b in cards]
             more = f"\nMore: /{cmd} {page+1}" if page * 10 < len(ids) else ""
             await msg.reply_text(f"{cmd.title()} · Choose a game.{more}", reply_markup=InlineKeyboardMarkup(rows))
+
+    async def group_command(update, context):
+        chat, actor, msg = update.effective_chat, update.effective_user, update.message
+        if not (msg and actor and actor.id == user and not msg.sender_chat and chat.type in ("group", "supergroup")):
+            return
+        enable = msg.text.split()[0].split("@")[0].lower() == "/allowgroup"
+        if enable and not await private_group(context.bot, chat.id):
+            return
+        store.set_group(context.bot.id, user, chat.id, enabled=enable)
+        await msg.reply_text(
+            f"Practice cards enabled here. Group ID: {chat.id}.\n"
+            "Tapping an option records your Telegram user ID, this chat, game, choice and time. "
+            "Undo clears only your pick here." if enable else "Practice cards disabled here."
+        )
+
+    async def share_command(update, context):
+        if not allowed(update, user) or not update.message:
+            return
+        msg = update.message
+        photo = msg.reply_to_message
+        if (len(context.args) != 2 or not photo or not photo.photo or not photo.from_user
+                or photo.from_user.id != context.bot.id or photo.chat_id != user):
+            await msg.reply_text("Reply to the original practice photo with /sharepractice GROUP_ID SPORT:EVENT_ID.")
+            return
+        try:
+            try:
+                target = int(context.args[0])
+            except ValueError:
+                raise ValueError("Use the numeric group ID shown by /allowgroup.") from None
+            if not store.group_allowed(context.bot.id, user, target):
+                raise ValueError("Authorize this private group with /allowgroup first.")
+            if not await private_group(context.bot, target):
+                raise ValueError("The destination is not a private group.")
+            card, options = store.reserve_group_post(context.bot.id, user, photo.message_id, target, context.args[1])
+        except ValueError as exc:
+            await msg.reply_text(str(exc))
+            return
+        sent = await context.bot.send_photo(chat_id=target, photo=photo.photo[-1].file_id, caption=photo.caption,
+                                            reply_markup=photo_keyboard(card, options))
+        store.confirm_group_post(card, target, sent.message_id)
+        await msg.reply_text("Practice photo sent to the authorized group.")
 
     async def callback(update, context):
         if not allowed(update, user):
@@ -128,15 +177,26 @@ def configured_app(store, send_practice=None):
             await query.answer(str(exc)[:180], show_alert=True)
 
     async def photo_callback(update, context):
-        if not allowed(update, user):
+        chat, actor = update.effective_chat, update.effective_user
+        group = bool(chat and chat.type in ("group", "supergroup"))
+        if group:
+            if (not actor or actor.is_bot or not store.group_allowed(context.bot.id, user, chat.id)
+                    or not await private_group(context.bot, chat.id)):
+                return
+        elif not allowed(update, user):
             return
         query = update.callback_query
         _, card_id, action = query.data.split(":")
         selected = None if action == "undo" else int(action)
         try:
-            options = store.choose_photo(int(card_id), context.bot.id, user, query.message.message_id, selected)
+            options = store.choose_photo(int(card_id), context.bot.id, actor.id, query.message.message_id,
+                                         selected, chat=chat.id)
         except ValueError as exc:
             await query.answer(str(exc), show_alert=True)
+            return
+        if group:
+            feedback = f"Your pick here: {options[selected-1]}" if selected else "Your pick here is cleared."
+            await query.answer(feedback[:200], show_alert=True)
             return
         await query.answer()
         markup = photo_keyboard(int(card_id), options, selected)
@@ -149,6 +209,8 @@ def configured_app(store, send_practice=None):
 
     app = Application.builder().token(token).post_init(verify).build()
     app.add_handler(CommandHandler(["start", "help", "live", "replay", "results"], command))
+    app.add_handler(CommandHandler(["allowgroup", "disallowgroup"], group_command))
+    app.add_handler(CommandHandler("sharepractice", share_command))
     app.add_handler(CallbackQueryHandler(callback, pattern=r"^(?:open:(?:live|replay):\d+|pick:(?:live|replay):\d+:(?:-1|[0-7]))$"))
     app.add_handler(CallbackQueryHandler(photo_callback, pattern=r"^photo:[1-9]\d*:(?:1|2|undo)$"))
     return app
