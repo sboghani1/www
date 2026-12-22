@@ -17,13 +17,18 @@ Built for Doc's Sports NFL shows; the same steps fit any talk-format show.
   exposes `download_audio` and `check_complete` (rejects audio under 95% of
   the reported length; uploads fetched too soon can be truncated).
 - When YouTube refuses that proxy too ("Sign in to confirm you're not a
-  bot"; from 2026-12-19 it did so nightly until 8 AM to noon ET), use
-  `NBA_CHANNEL_FALLBACK_PROXY` (`http://127.0.0.1:18935` on the VPS, agent
-  account only, YouTube hosts only). The NBA intake tries it by itself, once
-  per video. It is set in the intake's unit file, not in
-  `~/.config/nfl-audio-parser/env`, so a hand run passes the URL itself. By
-  hand: only after the normal proxy was refused, one video at a
-  time, never a parallel batch. It answers 429 past an hourly limit.
+  bot"; from 2026-12-19 it did so nightly until 8 AM to noon ET), there is a
+  fallback route (`http://127.0.0.1:18935` on the VPS, agent account only,
+  YouTube hosts only). **It must never get blocked itself**, so use it only
+  through `nba_channel.download_with_fallback(url, directory, proxy, details)`:
+  usual proxy first, then the fallback one video at a time with a minute
+  between, safe from several threads. `details` (a dict) comes back with title,
+  channel and description, so no separate metadata request is needed. Never
+  point yt-dlp at it directly.
+- The route allows 6 videos an hour and 15 a day, then answers 503; if YouTube
+  refuses it once, it stays shut for 24 hours. Don't retry around either.
+- Parallel downloads through the usual proxy may be what sets the block off:
+  two at a time at most.
 - "Premium"/members-only videos cannot be fetched.
 
 ## Transcribing

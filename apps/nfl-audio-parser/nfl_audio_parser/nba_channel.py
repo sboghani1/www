@@ -83,10 +83,15 @@ MIN_AUDIO_SHARE = 0.95
 # block and is waited out the same way.
 # Before waiting, each video gets one try through NBA_CHANNEL_FALLBACK_PROXY
 # when that is set: from 2026-12-19 the check held every night from 2 AM to
-# between 8 AM and noon ET, longer than a run can wait. One try per video, so
-# the second address is used lightly.
+# between 8 AM and noon ET, longer than a run can wait. That second address
+# must never be blocked too, so every script goes through
+# ``download_by_fallback``: one video at a time across all of them, a pause in
+# between, and the first refusal there shuts the route for a day.
 BOT_CHECK_WAITS = (60, 120, 300, 600, 900)
 BOT_CHECK_BUDGET = 2400  # seconds of waiting per run, across all videos
+FALLBACK_PROXY = "http://127.0.0.1:18935"  # the VPS gate; reaches only YouTube
+FALLBACK_LOCK = Path("/var/lib/decision-helper-bot/youtube-fallback.lock")
+FALLBACK_GAP = 60  # seconds between two videos on the fallback
 PRIVATE_AVAILABILITY = {"subscriber_only", "premium_only", "needs_auth"}
 MONTHS = {
     name: number
@@ -226,10 +231,15 @@ def list_uploads(channel: Channel, limit: int) -> list[dict[str, Any]]:
 
 
 def download_audio(
-    url: str, directory: Path, proxy: str | None
+    url: str,
+    directory: Path,
+    proxy: str | None,
+    details: dict[str, Any] | None = None,
 ) -> tuple[Path, datetime, float | None]:
     """Best audio into ``directory``; returns (path, published time, the
-    video's reported length in seconds when YouTube gives one)."""
+    video's reported length in seconds when YouTube gives one). ``details``,
+    when given, is filled with the title, channel and description, so a caller
+    that wants them needs no second request."""
     options: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
@@ -248,6 +258,8 @@ def download_audio(
         if proxy:
             message = message.replace(proxy, "<proxy>")
         raise RuntimeError(f"Unable to download YouTube audio: {message}") from None
+    if details is not None:
+        details.update({key: info.get(key) for key in ("title", "channel", "description")})
     published = info.get("release_timestamp") or info.get("timestamp")
     if not published:
         raise RuntimeError("YouTube did not report the video's publish time")
@@ -260,6 +272,68 @@ def download_audio(
         datetime.fromtimestamp(int(published), UTC),
         float(reported) if isinstance(reported, (int, float)) and reported > 0 else None,
     )
+
+
+def download_by_fallback(
+    url: str,
+    directory: Path,
+    proxy: str,
+    details: dict[str, Any] | None = None,
+    *,
+    lock_path: Path | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> tuple[Path, datetime, float | None]:
+    """``download_audio`` through the fallback, gently: one video at a time
+    across every script on the box, ``FALLBACK_GAP`` between two, and when
+    YouTube refuses this address too, the gate is told to shut for a day."""
+    with (lock_path or FALLBACK_LOCK).open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        lock.seek(0)
+        try:
+            pause = float(lock.read() or 0) + FALLBACK_GAP - time.time()
+        except ValueError:
+            pause = FALLBACK_GAP
+        if pause > 0:
+            sleep(min(pause, FALLBACK_GAP))
+        try:
+            extra = () if details is None else (details,)
+            return download_audio(url, directory, proxy, *extra)
+        except RuntimeError as error:
+            if is_passing_block(str(error)) or "http error 429" in str(error).casefold():
+                shut_fallback(proxy)
+            raise
+        finally:
+            lock.truncate(0)
+            lock.write(str(time.time()))
+
+
+def shut_fallback(proxy: str) -> None:
+    """Tell the gate YouTube refused its address (it then stays shut)."""
+    request = urllib.request.Request(proxy.rstrip("/") + "/blocked", data=b"", method="POST")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        opener.open(request, timeout=10).close()
+    except OSError:
+        pass  # no gate there: nothing to shut
+
+
+def download_with_fallback(
+    url: str,
+    directory: Path,
+    proxy: str | None,
+    details: dict[str, Any] | None = None,
+) -> tuple[Path, datetime, float | None]:
+    """For scripts run by hand: the usual proxy, then, only if YouTube refuses
+    it, the fallback. Safe to call from several threads."""
+    try:
+        extra = () if details is None else (details,)
+        return download_audio(url, directory, proxy, *extra)
+    except RuntimeError as error:
+        if not is_passing_block(str(error)):
+            raise
+    _clear_source(directory)
+    fallback = os.getenv("NBA_CHANNEL_FALLBACK_PROXY", "").strip() or FALLBACK_PROXY
+    return download_by_fallback(url, directory, fallback, details)
 
 
 def _clear_source(directory: Path) -> None:
@@ -857,7 +931,9 @@ class Runner:
                     self.log("YouTube refused this address; trying the fallback proxy")
                     _clear_source(directory)
                     try:
-                        return download_audio(url, directory, proxy)
+                        return download_by_fallback(
+                            url, directory, proxy, sleep=self.sleep
+                        )
                     except RuntimeError as second:
                         self.log(f"Fallback proxy: {str(second)[-300:]}")
                 pause = next(waits, None)

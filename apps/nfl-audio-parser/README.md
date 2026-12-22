@@ -253,7 +253,8 @@ Each run:
    copies the forwarder's local Cloudflare WARP proxy (`PINNACLE_PROXY`) into
    `~/.config/nfl-audio-parser/env`. When YouTube refuses that address too,
    each video gets one try through `NBA_CHANNEL_FALLBACK_PROXY` (set in the
-   unit file) before the run waits. Audio shorter than 95% of the video's
+   unit file) before the run waits; `download_by_fallback` keeps that route to
+   one video at a time and shuts it for a day if YouTube refuses it. Audio shorter than 95% of the video's
    reported length fails and is retried on a later run: a show fetched
    minutes after upload once came back cut to its last three minutes while
    YouTube was still processing it.

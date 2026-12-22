@@ -326,11 +326,15 @@ def test_a_refused_address_gets_one_try_through_the_fallback_proxy(
         return (directory / "source.m4a", datetime(2026, 12, 22, tzinfo=UTC), 205.0)
 
     monkeypatch.setattr(nba_channel, "download_audio", download_audio)
+    monkeypatch.setattr(nba_channel, "FALLBACK_LOCK", tmp_path / "fallback.lock")
+    monkeypatch.setattr(nba_channel, "FALLBACK_GAP", 0)
+    shut: list[str] = []
+    monkeypatch.setattr(nba_channel, "shut_fallback", shut.append)
     sleeps: list[float] = []
     runner = _runner(tmp_path, sleeps)
     runner.fallback_proxy = second
     runner.download("https://example.test/v", tmp_path)
-    assert (asked, sleeps) == ([usual, second], [])
+    assert (asked, sleeps, shut) == ([usual, second], [], [])
 
     # The usual address works: the fallback is never touched.
     asked.clear()
@@ -344,6 +348,7 @@ def test_a_refused_address_gets_one_try_through_the_fallback_proxy(
     with pytest.raises(RuntimeError, match="not a bot"):
         runner.download("https://example.test/v", tmp_path)
     assert asked.count(second) == 1
+    assert shut == [second]
     assert sleeps == list(nba_channel.BOT_CHECK_WAITS)
 
     # A fault of the video itself says nothing about the address.
@@ -357,6 +362,63 @@ def test_a_refused_address_gets_one_try_through_the_fallback_proxy(
     with pytest.raises(RuntimeError, match="404"):
         runner.download("https://example.test/v", tmp_path)
     assert asked == [usual]
+
+
+def test_scripts_share_the_fallback_one_video_at_a_time(tmp_path, monkeypatch) -> None:
+    """Six threads whose videos are all refused must not reach the second
+    address together, and a fault of its own there does not shut it."""
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    import pytest
+
+    from nfl_audio_parser import nba_channel
+
+    second = "http://127.0.0.1:2"
+    busy = threading.Lock()
+    pauses: list[float] = []
+    shut: list[str] = []
+    reply = {"error": None}
+
+    def download_audio(url, directory, proxy, details=None):
+        if proxy != second:
+            raise RuntimeError(BOT_CHECK)
+        assert busy.acquire(blocking=False), "two videos at once"
+        time.sleep(0.01)
+        busy.release()
+        if reply["error"]:
+            raise RuntimeError(reply["error"])
+        details["title"] = url
+        return (directory / "source.m4a", datetime(2026, 12, 27, tzinfo=UTC), 1.0)
+
+    monkeypatch.setenv("NBA_CHANNEL_FALLBACK_PROXY", second)
+    monkeypatch.setattr(nba_channel, "download_audio", download_audio)
+    monkeypatch.setattr(nba_channel, "FALLBACK_LOCK", tmp_path / "fallback.lock")
+    monkeypatch.setattr(nba_channel, "shut_fallback", shut.append)
+    monkeypatch.setitem(
+        nba_channel.download_by_fallback.__kwdefaults__, "sleep", pauses.append
+    )
+
+    def job(number):
+        details: dict = {}
+        nba_channel.download_with_fallback(f"v{number}", tmp_path, "usual", details)
+        return details["title"]
+
+    with ThreadPoolExecutor(6) as pool:
+        assert list(pool.map(job, range(6))) == [f"v{n}" for n in range(6)]
+    assert len(pauses) == 5 and all(50 < p <= nba_channel.FALLBACK_GAP for p in pauses)
+
+    for error, closes in (
+        ("Unable to connect to proxy: Tunnel connection failed: 503", 0),
+        ("HTTP Error 404", 0),
+        ("HTTP Error 429: Too Many Requests", 1),
+        (BOT_CHECK, 2),
+    ):
+        reply["error"] = error
+        with pytest.raises(RuntimeError):
+            nba_channel.download_with_fallback("v", tmp_path, "usual", {})
+        assert len(shut) == closes, error
 
 
 def test_download_fails_other_errors_at_once_and_caps_bot_check_waits(
