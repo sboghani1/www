@@ -52,6 +52,8 @@ class Store:
         """)
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
+            if "display_name" not in {r["name"] for r in self.db.execute("PRAGMA table_info(practice_ballots)")}:
+                self.db.execute("ALTER TABLE practice_ballots ADD COLUMN display_name TEXT")
             if "game" not in {r["name"] for r in self.db.execute("PRAGMA table_info(practice_photos)")}:
                 self.db.execute("ALTER TABLE practice_photos ADD COLUMN game TEXT")
                 # Old photos were sent only to the owner's DM. Keep both their callbacks
@@ -225,13 +227,29 @@ class Store:
             raise ValueError("No confirmed practice card for that game in an authorized group.")
         return row["photo"], row["message"], json.loads(row["options"])
 
-    def photo_counts(self, card, chat):
-        return tuple(self.db.execute("""
-            SELECT COUNT(*) FILTER (WHERE choice=1), COUNT(*) FILTER (WHERE choice=2)
-            FROM practice_ballots WHERE photo=? AND chat=?
-        """, (card, chat)).fetchone())
+    def voter_roster(self, bot, owner, card, chat, viewer):
+        # The deep link locates a post, never authorizes a viewer. Gate the
+        # roster in the same read that returns the ballots (including on Undo).
+        rows = self.db.execute("""
+            SELECT p.options,g.game,b.choice,b.display_name,b.user=? AS mine
+              FROM practice_group_posts g
+              JOIN practice_photos p ON p.id=g.photo AND p.bot=g.bot
+              JOIN practice_groups a ON a.bot=g.bot AND a.chat=g.chat AND a.owner=p.user
+              JOIN practice_ballots b ON b.bot=g.bot AND b.chat=g.chat AND b.game=g.game AND b.photo=g.photo
+             WHERE g.bot=? AND p.user=? AND g.photo=? AND g.chat=? AND g.message IS NOT NULL
+               AND EXISTS (SELECT 1 FROM practice_ballots v WHERE v.bot=g.bot AND v.chat=g.chat
+                           AND v.game=g.game AND v.photo=g.photo AND v.user=?)
+             ORDER BY b.choice,b.display_name COLLATE NOCASE,b.user
+        """, (viewer, bot, owner, card, chat, viewer)).fetchall()
+        if not rows:
+            return None
+        sides = [[] for _ in range(2)]
+        for r in rows:
+            name = r["display_name"] or "Anonymous picker"
+            sides[r["choice"] - 1].append(name + (" (you)" if r["mine"] else ""))
+        return rows[0]["game"], list(zip(json.loads(rows[0]["options"]), sides, strict=True))
 
-    def choose_photo(self, card, bot, user, message, choice, *, chat=None):
+    def choose_photo(self, card, bot, user, message, choice, *, chat=None, display_name=None):
         if choice not in (None, 1, 2):
             raise ValueError("Unknown practice option.")
         chat = user if chat is None else chat
@@ -250,8 +268,9 @@ class Store:
             if choice is None:
                 self.db.execute("DELETE FROM practice_ballots WHERE bot=? AND game=? AND chat=? AND user=?", key)
             else:
-                self.db.execute("""INSERT INTO practice_ballots(bot,game,chat,user,photo,choice,picked_at)
-                    VALUES (?,?,?,?,?,?,CURRENT_TIMESTAMP)
+                self.db.execute("""INSERT INTO practice_ballots(bot,game,chat,user,photo,choice,picked_at,display_name)
+                    VALUES (?,?,?,?,?,?,CURRENT_TIMESTAMP,?)
                     ON CONFLICT(bot,game,chat,user) DO UPDATE SET photo=excluded.photo,
-                    choice=excluded.choice,picked_at=excluded.picked_at""", (*key, card, choice))
+                    choice=excluded.choice,picked_at=excluded.picked_at,display_name=excluded.display_name""",
+                                (*key, card, choice, display_name if chat < 0 else None))
             return json.loads(row["options"])

@@ -175,17 +175,27 @@ check the private chat; do not resend automatically or use another DB.
 The bot binds the original photo to that game and keeps the existing DM pick.
 For each game, each responder has **one active choice per chat**: selecting
 the other side updates it, and Undo clears only that user's choice in that
-chat. Group taps update the buttons on the original photo without a modal.
-Each side with votes shows a checkmark and this group's count (for example,
-`✓ Chiefs -6.5 · 2 picks`). Everyone sees the same totals; names, DM picks
-and other groups' votes are not shown. Undo removes the checkmark when
-the last vote for that side is removed. After upgrading, an existing card
-updates on its next tap, or restart with `bot --refresh-group-card GROUP_ID
-SPORT:EVENT_ID` to edit just that keyboard without posting again. SQLite table
-`practice_ballots` stores the numeric user and chat IDs, game, photo, option
-number and last pick time (UTC), not names or contact lists. Older DM picks
-had no recorded time and keep a null timestamp until changed. Undo removes
-the active pick; this is not a history of every tap. `/results` is still for
+chat. **Group buttons never show counts, checkmarks, or names.** The picker
+gets a brief acknowledgement without a modal. **View results privately**
+opens a DM with the bot (tap Start if Telegram prompts). The bot shows the
+counts and names for each option only if the requester still has a vote on
+that exact card in that group and Telegram confirms current membership.
+A copied link, a DM vote, or a vote in another group or game does not grant
+access. If Telegram cannot confirm membership, no list is returned
+(`getChatMember` for other users is only guaranteed when the bot is an admin).
+Undo removes the entry and prevents future reads until the user votes again;
+it cannot take back a list already seen.
+
+The group keyboard discloses name sharing before a tap. Only votes cast on
+that keyboard store the voter's Telegram display name; earlier votes count
+as anonymous until their owners tap again. No member list is fetched. When
+upgrading a count-only card, use `bot --refresh-group-card GROUP_ID SPORT:EVENT_ID`
+to remove old counts immediately without reposting; otherwise the first tap
+on a legacy button replaces that group's keyboard and stays anonymous.
+`practice_ballots` stores the user and chat IDs, game, photo, active option
+and last pick time (UTC). DM votes store no display name. Older DM picks
+had no recorded time and keep a null timestamp until changed. This is not
+a history of every tap. `/results` is still for
 the graded DM flow, not these ungraded group polls. Each game is sent at
 most once per group, including uncertain attempts.
 

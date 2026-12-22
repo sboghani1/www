@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import logging
 import os
+import re
 import time
 from pathlib import Path
 from urllib.error import URLError
@@ -10,6 +11,7 @@ from urllib.error import URLError
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler
+from telegram.helpers import create_deep_linked_url
 
 from .card import png, prompt
 from .espn import halftime
@@ -22,15 +24,18 @@ def allowed(update, user):
                 and update.effective_user.id == user)
 
 
-def photo_keyboard(card, options, selected=None, *, counts=(0, 0)):
+def photo_keyboard(card, options, selected=None, *, group=None, username=None):
     rows = []
-    for i, (text, count) in enumerate(zip(options, counts, strict=True), 1):
-        if count:
-            text = f"✓ {text} · {count} {'pick' if count == 1 else 'picks'}"
-        elif selected == i:
+    prefix = "vote" if group is not None else "photo"
+    for i, text in enumerate(options, 1):
+        if group is None and selected == i:
             text = f"✓ {text}"
-        rows.append([InlineKeyboardButton(text, callback_data=f"photo:{card}:{i}")])
-    rows.append([InlineKeyboardButton("Undo", callback_data=f"photo:{card}:undo")])
+        rows.append([InlineKeyboardButton(text, callback_data=f"{prefix}:{card}:{i}")])
+    rows.append([InlineKeyboardButton("Undo", callback_data=f"{prefix}:{card}:undo")])
+    if group is not None:
+        link = create_deep_linked_url(username, f"p_{card}_{-group}")
+        rows.append([InlineKeyboardButton("View results privately", url=link)])
+        rows.append([InlineKeyboardButton("ⓘ Voting shares your name with voters", callback_data="pickprivacy")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -69,8 +74,44 @@ async def refresh_group_card(store, bot, owner, chat, game):
     card, message, options = store.group_post(bot.id, owner, chat, game)
     if not await private_group(bot, chat):
         raise ValueError("The destination is not a private group.")
-    markup = photo_keyboard(card, options, counts=store.photo_counts(card, chat))
+    markup = photo_keyboard(card, options, group=chat, username=bot.username)
     await edit_photo_keyboard(bot.edit_message_reply_markup, markup, chat_id=chat, message_id=message)
+
+
+async def private_results(update, context, store, owner, card, group):
+    msg, chat, actor = update.effective_message, update.effective_chat, update.effective_user
+    if not (chat and actor and not actor.is_bot and chat.type == "private" and chat.id == actor.id):
+        return
+    denied = "Vote on that card in its private group before opening the picker list."
+    if not store.group_allowed(context.bot.id, owner, group):
+        await msg.reply_text(denied)
+        return
+    try:
+        private = await private_group(context.bot, group)
+        member = await context.bot.get_chat_member(group, actor.id) if private else None
+    except TelegramError:
+        await msg.reply_text("Couldn’t verify group membership. No results shown.")
+        return
+    if not member or not (member.status in ("member", "creator", "administrator")
+                          or (member.status == "restricted" and member.is_member)):
+        await msg.reply_text(denied)
+        return
+    roster = store.voter_roster(context.bot.id, owner, card, group, actor.id)
+    if roster is None:
+        await msg.reply_text(denied)
+        return
+    game, sides = roster
+    lines = [f"Halftime picks · {game}"]
+    for label, names in sides:
+        lines.extend(["", f"{label} · {len(names)} {'pick' if len(names) == 1 else 'picks'}"])
+        lines.extend(names or ["No picks yet"])
+    chunk = ""
+    for line in lines:
+        if len(chunk) + len(line) > 1900:  # also fits Telegram's limit with non-BMP names
+            await msg.reply_text(chunk.rstrip(), protect_content=True)
+            chunk = ""
+        chunk += line + "\n"
+    await msg.reply_text(chunk.rstrip(), protect_content=True)
 
 
 def configured_app(store, send_practice=None, refresh_group=None):
@@ -96,10 +137,15 @@ def configured_app(store, send_practice=None, refresh_group=None):
                 print("Existing group keyboard refreshed; no new photo sent.", flush=True)
 
     async def command(update, context):
-        if not allowed(update, user):
-            return
         msg = update.effective_message
         cmd = msg.text.split()[0].split("@")[0][1:].lower()
+        if cmd == "start" and context.args:
+            link = re.fullmatch(r"p_([1-9][0-9]{0,17})_([1-9][0-9]{0,17})", context.args[0])
+            if link:
+                await private_results(update, context, store, user, int(link[1]), -int(link[2]))
+                return
+        if not allowed(update, user):
+            return
         if cmd in {"start", "help"}:
             await msg.reply_text("Halftime practice only; no wagers.\n/live — fresh halftime cards\n"
                                  "/replay — completed games, scores hidden until you pick\n"
@@ -141,7 +187,8 @@ def configured_app(store, send_practice=None, refresh_group=None):
         await msg.reply_text(
             f"Practice cards enabled here. Group ID: {chat.id}.\n"
             "Tapping an option records your Telegram user ID, this chat, game, choice and time. "
-            "Buttons show this group's totals, not names. Undo clears only your pick here."
+            "The group sees no totals or names. Other voters on this card can view your name and pick "
+            "privately. Undo clears your pick and private-results access here."
             if enable else "Practice cards disabled here."
         )
 
@@ -168,7 +215,7 @@ def configured_app(store, send_practice=None, refresh_group=None):
             await msg.reply_text(str(exc))
             return
         sent = await context.bot.send_photo(chat_id=target, photo=photo.photo[-1].file_id, caption=photo.caption,
-                                            reply_markup=photo_keyboard(card, options))
+                                            reply_markup=photo_keyboard(card, options, group=target, username=expected))
         store.confirm_group_post(card, target, sent.message_id)
         await msg.reply_text("Practice photo sent to the authorized group.")
 
@@ -215,21 +262,26 @@ def configured_app(store, send_practice=None, refresh_group=None):
         elif not allowed(update, user):
             return
         query = update.callback_query
-        _, card_id, action = query.data.split(":")
+        prefix, card_id, action = query.data.split(":")
+        if prefix == "vote" and not group:
+            return
         selected = None if action == "undo" else int(action)
         try:
+            # Only the new group keyboard discloses name sharing. Never
+            # backfill legacy ballots from Telegram profiles on a roster read.
+            name = " ".join(actor.full_name.split()) if group and prefix == "vote" and selected else None
             options = store.choose_photo(int(card_id), context.bot.id, actor.id, query.message.message_id,
-                                         selected, chat=chat.id)
+                                         selected, chat=chat.id, display_name=name)
         except ValueError as exc:
             await query.answer(str(exc), show_alert=not group)
             return
-        await query.answer()
         if group:
-            # A callback can carry an older snapshot of the shared keyboard.
-            # Reconcile against the group's current ballots, even for repeat taps.
-            markup = photo_keyboard(int(card_id), options, counts=store.photo_counts(int(card_id), chat.id))
-            await edit_photo_keyboard(query.edit_message_reply_markup, markup)
+            await query.answer("Pick saved." if selected else "Your pick is cleared.")
+            if prefix == "photo":
+                markup = photo_keyboard(int(card_id), options, group=chat.id, username=expected)
+                await edit_photo_keyboard(query.edit_message_reply_markup, markup)
         else:
+            await query.answer()
             markup = photo_keyboard(int(card_id), options, selected)
             if query.message.reply_markup != markup:
                 await edit_photo_keyboard(query.edit_message_reply_markup, markup)
@@ -239,7 +291,12 @@ def configured_app(store, send_practice=None, refresh_group=None):
     app.add_handler(CommandHandler(["allowgroup", "disallowgroup"], group_command))
     app.add_handler(CommandHandler("sharepractice", share_command))
     app.add_handler(CallbackQueryHandler(callback, pattern=r"^(?:open:(?:live|replay):\d+|pick:(?:live|replay):\d+:(?:-1|[0-7]))$"))
-    app.add_handler(CallbackQueryHandler(photo_callback, pattern=r"^photo:[1-9]\d*:(?:1|2|undo)$"))
+    async def privacy_info(update, context):
+        await update.callback_query.answer("Only members who voted on this card can open names and counts "
+                                           "in their bot DM. Undo removes your entry.", show_alert=True)
+
+    app.add_handler(CallbackQueryHandler(photo_callback, pattern=r"^(?:photo|vote):[1-9]\d*:(?:1|2|undo)$"))
+    app.add_handler(CallbackQueryHandler(privacy_info, pattern="^pickprivacy$"))
     return app
 
 

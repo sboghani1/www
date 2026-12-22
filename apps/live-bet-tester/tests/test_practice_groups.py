@@ -4,9 +4,9 @@ from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
 
 import pytest
-from telegram.error import BadRequest
+from telegram.error import Forbidden
 
-from live_bet.bot import configured_app, refresh_group_card
+from live_bet.bot import configured_app, private_results, refresh_group_card
 from live_bet.store import Store
 
 
@@ -46,7 +46,7 @@ def test_old_dm_pick_migrates_and_stays_separate_in_each_group(tmp_path):
     assert picks() == {(-10, 9): 2, (-20, 7): 2, (-20, 9): 1}
 
 
-def test_owner_shares_with_group_only_inline_tallies(tmp_path, monkeypatch):
+def test_owner_shares_blind_group_card_with_voter_only_results(tmp_path, monkeypatch):
     store = Store(tmp_path / "groups.db")
     for k, v in dict(LIVE_BET_USER_ID="7", LIVE_BET_BOT_TOKEN="123:unused",
                      LIVE_BET_BOT_USERNAME="unused_bot").items():
@@ -59,10 +59,11 @@ def test_owner_shares_with_group_only_inline_tallies(tmp_path, monkeypatch):
     card = store.reserve_photo(3, 7, "digest", ("Away", "Home"))
     store.confirm_photo(card, 4)
     group = NS(id=-20, type="supergroup", username=None, active_usernames=(), linked_chat_id=None)
-    bot = NS(id=3, get_chat=AsyncMock(return_value=group),
+    bot = NS(id=3, username="unused_bot", get_chat=AsyncMock(return_value=group),
+             get_chat_member=AsyncMock(return_value=NS(status="member")),
              send_photo=AsyncMock(return_value=NS(message_id=6)))
     ctx = NS(bot=bot, args=[])
-    actor = NS(id=9, is_bot=False)
+    actor = NS(id=9, is_bot=False, full_name="Alex Example")
     msg = NS(text="/allowgroup@unused_bot", sender_chat=None, reply_text=AsyncMock())
     u = NS(effective_chat=group, effective_user=actor, message=msg)
     asyncio.run(command("allowgroup")(u, ctx))
@@ -84,35 +85,52 @@ def test_owner_shares_with_group_only_inline_tallies(tmp_path, monkeypatch):
     asyncio.run(command("sharepractice")(u, ctx))
     sent = bot.send_photo.call_args.kwargs
     assert (sent["chat_id"], sent["photo"], sent["caption"]) == (-20, "existing-file", "Practice only.")
-    key = sent["reply_markup"].inline_keyboard[1][0]
+    rows = sent["reply_markup"].inline_keyboard
+    assert [r[0].text for r in rows[:3]] == ["Away", "Home", "Undo"]
+    assert rows[3][0].url == "https://t.me/unused_bot?start=p_1_20"
+    assert "shares your name" in rows[4][0].text
+    key = rows[1][0]
     q = NS(data=key.callback_data, message=NS(message_id=6), answer=AsyncMock(),
            edit_message_reply_markup=AsyncMock())
     u.callback_query, u.effective_chat, actor.id = q, group, 9
     store.choose_photo(card, 3, 7, 4, 1)
-    def tap_and_check(who, action, expected):
-        actor.id = who
-        q.data = f"photo:{card}:{action}"
-        asyncio.run(tap(u, ctx))
-        q.answer.assert_awaited_with()
-        markup = q.edit_message_reply_markup.await_args.kwargs["reply_markup"]
-        assert [row[0].text for row in markup.inline_keyboard] == [*expected, "Undo"]
-        assert [row[0].callback_data for row in markup.inline_keyboard] == [
-            f"photo:{card}:{a}" for a in (1, 2, "undo")]
-    tap_and_check(9, 2, ["Away", "✓ Home · 1 pick"])
-    tap_and_check(7, 2, ["Away", "✓ Home · 2 picks"])
-    tap_and_check(9, 1, ["✓ Away · 1 pick", "✓ Home · 1 pick"])
-    tap_and_check(7, "undo", ["✓ Away · 1 pick", "Home"])
-    # Telegram can decline an identical markup on a repeat tap.
-    q.edit_message_reply_markup.side_effect = BadRequest("Message is not modified")
-    tap_and_check(9, 1, ["✓ Away · 1 pick", "Home"])
-    q.edit_message_reply_markup.side_effect = None
-    q.data = f"photo:{card}:undo"
+    asyncio.run(tap(u, ctx))
+    q.answer.assert_awaited_once_with("Pick saved.")
+    q.edit_message_reply_markup.assert_not_awaited()
+    # A tap on an old, count-only keyboard stays anonymous and replaces
+    # the old group markup before a later tap can share a display name.
+    actor.id = 10
+    q.data = f"photo:{card}:1"
+    asyncio.run(tap(u, ctx))
+    assert q.edit_message_reply_markup.await_args.kwargs["reply_markup"] == sent["reply_markup"]
+    msg.text, ctx.args, u.effective_message = "/start p_1_20", ["p_1_20"], msg
+    msg.reply_text.reset_mock()
+    asyncio.run(command("start")(u, ctx))
+    msg.reply_text.assert_not_awaited()  # deep link text in the group must not reveal anything
+    u.effective_chat, actor.id = NS(type="private", id=7), 7
+    asyncio.run(command("start")(u, ctx))
+    assert "before opening" in msg.reply_text.await_args.args[0]  # owner's DM vote is not a group vote
+    u.effective_chat, actor.id = NS(type="private", id=9), 9
+    asyncio.run(command("start")(u, ctx))
+    private = msg.reply_text.await_args
+    assert private.kwargs["protect_content"] and private.args[0] == (
+        "Halftime picks · nfl:123\n\nAway · 1 pick\nAnonymous picker\n\nHome · 1 pick\nAlex Example (you)")
+    u.effective_chat = group
+    actor.full_name = "Alex New"
+    q.data = f"vote:{card}:1"
+    asyncio.run(tap(u, ctx))
+    assert store.voter_roster(3, 7, card, group.id, 9)[1] == [
+        ("Away", ["Anonymous picker", "Alex New (you)"]), ("Home", [])]
+    q.data = f"vote:{card}:undo"
     group.active_usernames = ("now_public",)
     seen = q.answer.await_count
     asyncio.run(tap(u, ctx))
     assert q.answer.await_count == seen
     group.active_usernames = ()
-    tap_and_check(9, "undo", ["Away", "Home"])
+    asyncio.run(tap(u, ctx))
+    assert store.voter_roster(3, 7, card, group.id, 9) is None
+    assert store.voter_roster(3, 7, card, group.id, 10)[1] == [
+        ("Away", ["Anonymous picker (you)"]), ("Home", [])]
     actor.id = 7
     msg.text = "/disallowgroup"
     asyncio.run(command("disallowgroup")(u, ctx))
@@ -131,12 +149,43 @@ def test_refresh_only_requested_existing_private_group_keyboard(tmp_path):
         store.choose_photo(card, 3, 7, 6, 1 if chat == -10 else 2, chat=chat)
     store.choose_photo(card, 3, 7, 4, 1)
     group = NS(id=-20, type="group", username=None, active_usernames=(), linked_chat_id=None)
-    bot = NS(id=3, get_chat=AsyncMock(return_value=group), edit_message_reply_markup=AsyncMock())
+    bot = NS(id=3, username="unused_bot", get_chat=AsyncMock(return_value=group), edit_message_reply_markup=AsyncMock())
     asyncio.run(refresh_group_card(store, bot, 7, -20, "nfl:123"))
     kw = bot.edit_message_reply_markup.await_args.kwargs
     assert (kw["chat_id"], kw["message_id"]) == (-20, 6)
-    assert [row[0].text for row in kw["reply_markup"].inline_keyboard] == ["Away", "✓ Home · 1 pick", "Undo"]
+    rows = kw["reply_markup"].inline_keyboard
+    assert [row[0].text for row in rows[:3]] == ["Away", "Home", "Undo"]
+    assert rows[3][0].url.endswith("start=p_1_20")
     store.set_group(3, 7, -20, enabled=False)
     with pytest.raises(ValueError, match="authorized group"):
         asyncio.run(refresh_group_card(store, bot, 7, -20, "nfl:123"))
     bot.edit_message_reply_markup.assert_awaited_once()
+
+
+def test_private_link_fails_closed_across_cards_chats_and_membership(tmp_path):
+    store = Store(tmp_path / "gate.db")
+    for msg, game in [(4, "nfl:123"), (5, "nfl:456")]:
+        card = store.reserve_photo(3, 7, str(msg), ("A", "B"))
+        store.confirm_photo(card, msg)
+        for chat in [-10, -20]:
+            store.set_group(3, 7, chat, enabled=True)
+            store.reserve_group_post(3, 7, msg, chat, game)
+            store.confirm_group_post(card, chat, msg+10)
+    store.choose_photo(1, 3, 8, 14, 2, chat=-20, display_name="Jordan")
+    assert store.voter_roster(3, 7, 1, -10, 8) is None
+    assert store.voter_roster(3, 7, 2, -20, 8) is None
+    assert store.voter_roster(3, 7, 1, -20, 7) is None
+    msg = NS(reply_text=AsyncMock())
+    u = NS(effective_chat=NS(id=8, type="private"), effective_user=NS(id=8, is_bot=False), effective_message=msg)
+    group = NS(id=-20, type="group", username=None, active_usernames=(), linked_chat_id=None)
+    bot = NS(id=3, get_chat=AsyncMock(return_value=group), get_chat_member=AsyncMock())
+    ctx = NS(bot=bot)
+    for status in ("left", "kicked", "restricted"):
+        bot.get_chat_member.return_value = NS(status=status, is_member=False)
+        asyncio.run(private_results(u, ctx, store, 7, 1, -20))
+        assert "before opening" in msg.reply_text.await_args.args[0]
+    bot.get_chat_member.side_effect = Forbidden("cannot verify")
+    asyncio.run(private_results(u, ctx, store, 7, 1, -20))
+    assert "No results shown" in msg.reply_text.await_args.args[0]
+    store.set_group(3, 7, -20, enabled=False)
+    assert store.voter_roster(3, 7, 1, -20, 8) is None

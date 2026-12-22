@@ -30,4 +30,6 @@ service as part of a preview.
    For group setup guidance, the owner uses `/allowgroup` in a private group
    and `/sharepractice` as a reply to the original photo in the bot DM.
    Group authorization alone does not post a card. Selections and Undo are
-   scoped to each person, game and chat.
+   scoped to each person, game and chat. Keep group keyboards blind:
+   only current voters may open names and totals in the private results
+   view for that game and group. Do not publish a roster in the group.
