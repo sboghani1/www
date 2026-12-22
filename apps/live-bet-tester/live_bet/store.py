@@ -214,6 +214,23 @@ class Store:
         with self.db:
             self.db.execute("UPDATE practice_group_posts SET message=? WHERE photo=? AND chat=?", (message, card, chat))
 
+    def group_post(self, bot, owner, chat, game):
+        row = self.db.execute("""
+            SELECT g.photo,g.message,p.options FROM practice_group_posts g
+            JOIN practice_photos p ON g.photo=p.id
+            JOIN practice_groups a ON a.bot=g.bot AND a.chat=g.chat AND a.owner=p.user
+            WHERE g.bot=? AND a.owner=? AND g.chat=? AND g.game=? AND g.message IS NOT NULL
+        """, (bot, owner, chat, game)).fetchone()
+        if row is None:
+            raise ValueError("No confirmed practice card for that game in an authorized group.")
+        return row["photo"], row["message"], json.loads(row["options"])
+
+    def photo_counts(self, card, chat):
+        return tuple(self.db.execute("""
+            SELECT COUNT(*) FILTER (WHERE choice=1), COUNT(*) FILTER (WHERE choice=2)
+            FROM practice_ballots WHERE photo=? AND chat=?
+        """, (card, chat)).fetchone())
+
     def choose_photo(self, card, bot, user, message, choice, *, chat=None):
         if choice not in (None, 1, 2):
             raise ValueError("Unknown practice option.")

@@ -175,8 +175,13 @@ check the private chat; do not resend automatically or use another DB.
 The bot binds the original photo to that game and keeps the existing DM pick.
 For each game, each responder has **one active choice per chat**: selecting
 the other side updates it, and Undo clears only that user's choice in that
-chat. Group taps are acknowledged only to the person tapping; the shared
-keyboard never displays an individual's selection. SQLite table
+chat. Group taps update the buttons on the original photo without a modal.
+Each side with votes shows a checkmark and this group's count (for example,
+`✓ Chiefs -6.5 · 2 picks`). Everyone sees the same totals; names, DM picks
+and other groups' votes are not shown. Undo removes the checkmark when
+the last vote for that side is removed. After upgrading, an existing card
+updates on its next tap, or restart with `bot --refresh-group-card GROUP_ID
+SPORT:EVENT_ID` to edit just that keyboard without posting again. SQLite table
 `practice_ballots` stores the numeric user and chat IDs, game, photo, option
 number and last pick time (UTC), not names or contact lists. Older DM picks
 had no recorded time and keep a null timestamp until changed. Undo removes

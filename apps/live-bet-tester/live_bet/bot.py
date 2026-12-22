@@ -1,13 +1,14 @@
 """Owner DM and explicitly authorized private-group practice photos."""
 import asyncio
 import hashlib
+import logging
 import os
 import time
 from pathlib import Path
 from urllib.error import URLError
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.error import BadRequest
+from telegram.error import BadRequest, TelegramError
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler
 
 from .card import png, prompt
@@ -21,10 +22,14 @@ def allowed(update, user):
                 and update.effective_user.id == user)
 
 
-def photo_keyboard(card, options, selected=None):
-    rows = [[InlineKeyboardButton(("✓ " if selected == i else "") + text,
-                                 callback_data=f"photo:{card}:{i}")]
-            for i, text in enumerate(options, 1)]
+def photo_keyboard(card, options, selected=None, *, counts=(0, 0)):
+    rows = []
+    for i, (text, count) in enumerate(zip(options, counts, strict=True), 1):
+        if count:
+            text = f"✓ {text} · {count} {'pick' if count == 1 else 'picks'}"
+        elif selected == i:
+            text = f"✓ {text}"
+        rows.append([InlineKeyboardButton(text, callback_data=f"photo:{card}:{i}")])
     rows.append([InlineKeyboardButton("Undo", callback_data=f"photo:{card}:undo")])
     return InlineKeyboardMarkup(rows)
 
@@ -52,7 +57,23 @@ async def send_photo_once(store, bot, user, path, caption, first, second):
     print(f"Practice photo delivered (message {msg.message_id}).", flush=True)
 
 
-def configured_app(store, send_practice=None):
+async def edit_photo_keyboard(edit, markup, **kwargs):
+    try:
+        await edit(reply_markup=markup, **kwargs)
+    except BadRequest as exc:
+        if "message is not modified" not in str(exc).lower():
+            raise
+
+
+async def refresh_group_card(store, bot, owner, chat, game):
+    card, message, options = store.group_post(bot.id, owner, chat, game)
+    if not await private_group(bot, chat):
+        raise ValueError("The destination is not a private group.")
+    markup = photo_keyboard(card, options, counts=store.photo_counts(card, chat))
+    await edit_photo_keyboard(bot.edit_message_reply_markup, markup, chat_id=chat, message_id=message)
+
+
+def configured_app(store, send_practice=None, refresh_group=None):
     user = int(os.environ["LIVE_BET_USER_ID"])
     if user <= 0:
         raise ValueError("LIVE_BET_USER_ID must be a positive private user ID")
@@ -66,6 +87,13 @@ def configured_app(store, send_practice=None):
             raise RuntimeError("Telegram username does not match the configured practice bot")
         if send_practice is not None:
             await send_photo_once(store, app.bot, user, *send_practice)
+        if refresh_group is not None:
+            try:
+                await refresh_group_card(store, app.bot, user, *refresh_group)
+            except (ValueError, TelegramError) as exc:
+                logging.warning("Group keyboard refresh not confirmed: %s; continuing polling.", exc)
+            else:
+                print("Existing group keyboard refreshed; no new photo sent.", flush=True)
 
     async def command(update, context):
         if not allowed(update, user):
@@ -113,7 +141,8 @@ def configured_app(store, send_practice=None):
         await msg.reply_text(
             f"Practice cards enabled here. Group ID: {chat.id}.\n"
             "Tapping an option records your Telegram user ID, this chat, game, choice and time. "
-            "Undo clears only your pick here." if enable else "Practice cards disabled here."
+            "Buttons show this group's totals, not names. Undo clears only your pick here."
+            if enable else "Practice cards disabled here."
         )
 
     async def share_command(update, context):
@@ -192,20 +221,18 @@ def configured_app(store, send_practice=None):
             options = store.choose_photo(int(card_id), context.bot.id, actor.id, query.message.message_id,
                                          selected, chat=chat.id)
         except ValueError as exc:
-            await query.answer(str(exc), show_alert=True)
-            return
-        if group:
-            feedback = f"Your pick here: {options[selected-1]}" if selected else "Your pick here is cleared."
-            await query.answer(feedback[:200], show_alert=True)
+            await query.answer(str(exc), show_alert=not group)
             return
         await query.answer()
-        markup = photo_keyboard(int(card_id), options, selected)
-        if query.message.reply_markup != markup:
-            try:
-                await query.edit_message_reply_markup(reply_markup=markup)
-            except BadRequest as exc:
-                if "message is not modified" not in str(exc).lower():
-                    raise
+        if group:
+            # A callback can carry an older snapshot of the shared keyboard.
+            # Reconcile against the group's current ballots, even for repeat taps.
+            markup = photo_keyboard(int(card_id), options, counts=store.photo_counts(int(card_id), chat.id))
+            await edit_photo_keyboard(query.edit_message_reply_markup, markup)
+        else:
+            markup = photo_keyboard(int(card_id), options, selected)
+            if query.message.reply_markup != markup:
+                await edit_photo_keyboard(query.edit_message_reply_markup, markup)
 
     app = Application.builder().token(token).post_init(verify).build()
     app.add_handler(CommandHandler(["start", "help", "live", "replay", "results"], command))
@@ -216,5 +243,5 @@ def configured_app(store, send_practice=None):
     return app
 
 
-def run(store, send_practice=None):
-    configured_app(store, send_practice).run_polling(allowed_updates=["message", "callback_query"])
+def run(store, send_practice=None, refresh_group=None):
+    configured_app(store, send_practice, refresh_group).run_polling(allowed_updates=["message", "callback_query"])

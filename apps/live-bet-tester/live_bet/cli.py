@@ -46,8 +46,11 @@ def parser():
             s.add_argument("--out", type=Path, required=True)
     sub.add_parser("settle", help="Refresh unsettled games from ESPN")
     bot = sub.add_parser("bot", help="Explicitly start private Telegram long polling")
-    bot.add_argument("--send-practice", nargs=4, metavar=("PNG", "CAPTION", "OPTION_1", "OPTION_2"),
+    action = bot.add_mutually_exclusive_group()
+    action.add_argument("--send-practice", nargs=4, metavar=("PNG", "CAPTION", "OPTION_1", "OPTION_2"),
                      help="Send one approved practice photo to the private user and handle choices / Undo")
+    action.add_argument("--refresh-group-card", nargs=2, metavar=("CHAT_ID", "SPORT:EVENT_ID"),
+                        help="Refresh one existing group keyboard from saved votes without sending a photo")
     return p
 
 
@@ -100,7 +103,8 @@ def execute(a):
     store = Store(a.db)
     if a.cmd == "bot":
         from .bot import run
-        run(store, a.send_practice)
+        target = a.refresh_group_card
+        run(store, a.send_practice, (int(target[0]), target[1]) if target else None)
     elif a.cmd == "settle":
         for sport, event in store.unsettled():
             if settle(store, sport, event, load_summary(sport, event)):
