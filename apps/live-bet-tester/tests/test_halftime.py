@@ -13,7 +13,7 @@ import pytest
 from PIL import Image
 from telegram.ext import CallbackQueryHandler, CommandHandler
 
-from live_bet import watch
+from live_bet import espn, watch
 from live_bet.bot import allowed, configured_app
 from live_bet.card import png, prompt
 from live_bet.espn import break_window, final_score, half, stamp
@@ -44,6 +44,10 @@ def test_real_halves_and_future_blindness(sport, event, score, stat):
     s = load(HERE.parent / "examples" / f"{sport}-{event}.json")
     original = half(s, sport, event)
     assert original.scores == score and stat in original.stats
+    expected = ([("Field goals", "17/39", "20/44"), ("Free throws", "10/12", "1/4")] if sport == "nba"
+                else [("Passing yards", 73, 103), ("Rushing yards", 47, 91),
+                      ("Sacks taken", 2, 2), ("Turnovers lost", 0, 0)])
+    assert all(row in original.stats for row in expected)
     c = s["header"]["competitions"][0]
     c["competitors"][0]["score"] = "999"
     c["competitors"][0]["linescores"][2] = {"displayValue": "888"}
@@ -52,6 +56,9 @@ def test_real_halves_and_future_blindness(sport, event, score, stat):
         s["plays"].append({"period": {"number": 3}, "scoringPlay": True, "scoreValue": 3, "team": {"id": "17"}})
     else:
         s["drives"]["previous"][-1]["yards"] = 9999
+        s["drives"]["previous"][-1]["plays"][0].update(
+            sequenceNumber="9999999", teamParticipants=[{"id": "15", "type": "offense",
+            "pointInTime": {"passingYards": 999, "rushingYards": 999}}])
     assert half(s, sport, event) == original
     image = png(original)
     assert Image.open(BytesIO(image)).width == 800
@@ -59,15 +66,73 @@ def test_real_halves_and_future_blindness(sport, event, score, stat):
     assert "no verified" in caption and not buttons and "999" not in caption
 
 
-@pytest.mark.parametrize("away,home,highlight", [(7, 5, "left"), (3, 5, "right"), (5, 5, None)])
-def test_stats_highlight_only_the_larger_value(sample, away, home, highlight):
-    h = replace(sample[2], stats=(("Made threes", away, home),))
+@pytest.mark.parametrize("label,away,home,highlight", [
+    ("Made threes", 7, 5, "left"), ("Sacks taken", 2, 1, "right"), ("Turnovers lost", 0, 0, None),
+    ("Free throws", "2/2", "7/10", "left"), ("Field goals", "5/10", "10/20", None),
+    ("Free throws", "0/0", "1/2", None),
+])
+def test_stats_highlight_the_leader(sample, label, away, home, highlight):
+    h = replace(sample[2], stats=((label, away, home),))
     with Image.open(BytesIO(png(h))) as image:
         for side, box in (("left", (0, 0, image.width // 2, image.height)),
                           ("right", (image.width // 2, 0, image.width, image.height))):
             colors = image.crop(box).getcolors(image.width * image.height)
             has_green = any(g > r + 30 and g > b + 15 for _, (r, g, b) in colors)
             assert has_green == (side == highlight)
+
+
+def test_nfl_cumulative_categories_and_later_return_fumble(monkeypatch):
+    event, play, tid = "987", "987123", "15"
+    base = f"https://sports.core.api.espn.com/v2/sports/football/leagues/nfl/events/{event}/competitions/{event}"
+    def fake(url, **params):
+        assert url == f"{base}/plays/{play}/teams/{tid}/statistics/1"
+        def category(name, **values):
+            return {"name": name, "stats": [{"name": k, "value": v} for k, v in values.items()]}
+        return {"team": {"$ref": f"{base}/teams/{tid}"}, "play": {"$ref": f"{base}/plays/{play}"},
+                "splits": {"name": "pit", "categories": [
+                    category("passing", passingYards=101, netPassingYards=92, sacks=2, interceptions=1),
+                    category("rushing", rushingYards=67), category("general", fumblesLost=0),
+                    category("defensive", sacks=4, interceptions=3)]}}
+    monkeypatch.setattr(espn, "get_json", fake)
+    stats = espn.nfl_snapshot.__wrapped__(event, play, tid)
+    assert stats == {"passingYards": 101, "sacks": 2, "interceptions": 1, "rushingYards": 67, "fumblesLost": 0}
+    s = load(HERE.parent / "examples/nfl-401873133.json")
+    ps = s["drives"]["previous"][-2]["plays"]
+    ps.extend([
+        {"period": {"number": 2}, "sequenceNumber": "999990", "type": {"text": "Rush"},
+         "teamParticipants": [{"id": tid, "type": "offense", "pointInTime": stats}]},
+        {"period": {"number": 2}, "sequenceNumber": "999991", "type": {"text": "Fumble Recovery (Opponent)"},
+         "teamParticipants": [{"id": tid, "type": "defense", "pointInTime": {"fumblesLost": 1}}]},
+    ])
+    rows = half(s, "nfl", s["header"]["id"]).stats
+    assert ("Turnovers lost", 2, 0) in rows and ("Passing yards", 101, 103) in rows
+
+
+def test_missing_attempt_or_snapshot_is_not_zero():
+    s = load(HERE.parent / "examples/nba-401910149.json")
+    miss = next(p for p in s["plays"] if p["shootingPlay"] and p["scoreValue"] == 0)
+    del miss["pointsAttempted"]
+    labels = [r[0] for r in half(s, "nba", s["header"]["id"]).stats]
+    assert "Field goals" not in labels and "Free throws" not in labels and "Made threes" in labels
+    s = load(HERE.parent / "examples/nfl-401873133.json")
+    for p in espn.plays(s, "nfl"):
+        for t in p.get("teamParticipants", []):
+            t["pointInTime"].pop("sacks", None)
+    labels = [r[0] for r in half(s, "nfl", s["header"]["id"]).stats]
+    assert "Sacks taken" not in labels and "Turnovers lost" in labels
+
+
+def test_reimport_refreshes_unpriced_stats_not_an_existing_offer(sample, tmp_path):
+    _, _, h, cap = sample
+    store = Store(tmp_path / "practice.db")
+    old = replace(h, stats=())
+    new = replace(h, stats=(("Free throws", "2/2", "1/2"),))
+    plain, priced = store.save(old), store.save(old, cap)
+    store.save(new, refresh_stats=True)
+    store.save(new, cap, refresh_stats=True)
+    store.save(old)  # settlement must not downgrade an explicitly refreshed card
+    assert store.board(plain).half.stats == [["Free throws", "2/2", "1/2"]]
+    assert not store.board(priced).half.stats
 
 
 def test_manual_requires_identity_evidence_and_break(sample):

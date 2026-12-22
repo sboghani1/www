@@ -9,8 +9,10 @@ actually graded. There is no wagering, bankroll, payment, paid data provider,
 Sheet, LLM or dependency on another Telegram bot.
 
 The **Scoring Summary** shows Q1, Q2 and halftime points for each team,
-plus the combined total. **Team Stats** compares verified first-half values
-side by side: the larger number is green and ties stay gray.
+plus the combined total. **Team Stats** compares first-half values side by
+side. Green marks higher yardage or shooting efficiency, but **fewer** sacks
+taken and turnovers lost. Ties and a shooting comparison with no attempts
+on either side stay gray.
 
 ## Local setup and no-send preview
 
@@ -144,10 +146,16 @@ live-bet-tester import nfl 401873133 --manual /path/to/observed.json
 ## Data and grading
 
 - The prompt receives only quarter-one/two scores, names and first-half
-  statistics. NBA made shots come from scoring plays reconciled to each
-  team's half score. NFL drive yards and offensive plays use first-half
-  drives, not a final box score. Incomplete detail can leave just the
-  quarter splits. No game story, prediction, final, Q3 play, or full-game
+  statistics. NBA field goals and free throws are **made/attempted** from
+  first-half shooting plays, including team heaves, with makes reconciled
+  to the score. NFL drive yards and offensive plays use first-half drives.
+  Gross passing yards (no sack deduction), rushing yards, sacks taken and
+  interceptions thrown plus fumbles lost use ESPN's *point-in-time* team
+  totals at first-half plays, not the final box score. Online reads use the
+  public ESPN Core API; an offline summary needs those snapshots embedded
+  (as in the NFL example) for those rows. Missing figures are omitted.
+  Reimport to refresh an old stats-only card; priced cards stay frozen.
+  No game story, prediction, final, Q3 play, or full-game
   aggregate goes into the replay card.
 - Separate SQLite records store immutable quote cards, the cards issued to
   the private user, one choice per game, and official final/period scores.

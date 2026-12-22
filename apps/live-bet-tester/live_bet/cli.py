@@ -10,7 +10,7 @@ from urllib.error import HTTPError
 from zoneinfo import ZoneInfo
 
 from .card import png, prompt
-from .espn import SPORTS, break_window, espn, final_score, half, halftime
+from .espn import SPORTS, break_window, espn, final_score, half, halftime, nfl_snapshot
 from .markets import archive_rows, archived, manual
 from .store import Board, Store
 from .watch import load_summary, settle, tick
@@ -54,7 +54,7 @@ def execute(a):
         if not a.event.isdecimal():
             raise ValueError("use a numeric ESPN event ID")
         s = json.loads(a.summary.read_text()) if a.summary else load_summary(a.sport, a.event)
-        h = half(s, a.sport, a.event)
+        h = half(s, a.sport, a.event, fetch_nfl=None if a.summary else nfl_snapshot)
         now = datetime.now(UTC)
         cap = None
         live = halftime(s["header"]["competitions"][0]["status"])
@@ -81,7 +81,8 @@ def execute(a):
             if s.get("test_fixture"):
                 raise ValueError("synthetic examples are preview/test only")
             store = Store(a.db)
-            card = store.save(h, cap, final=final_score(s), window=break_window(s, a.sport), live=live)
+            card = store.save(h, cap, final=final_score(s), window=break_window(s, a.sport),
+                              live=live, refresh_stats=cap is None)
             print(f"Saved card {card} in {a.db}; " + (f"{len(cap.choices)} sides" if cap else "stats only"))
         else:
             caption, rows = prompt(Board(0, h, cap), "preview")

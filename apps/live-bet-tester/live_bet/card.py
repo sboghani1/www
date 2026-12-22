@@ -48,11 +48,20 @@ def png(h):
         text(768, 479, h.abbr[1], 33, bold=True, anchor="rm")
         for n, (label, away, home) in enumerate(h.stats):
             y = stats_top + n * 66
-            for left, value, other in ((32, away, home), (584, home, away)):
+            if label in ("Field goals", "Free throws"):
+                (am, aa), (hm, ha) = (map(int, s.split("/")) for s in (away, home))
+                diff = am * ha - hm * aa if aa and ha else 0
+            else:
+                diff = home - away if label in ("Sacks taken", "Turnovers lost") else away - home
+            for left, value, ahead in ((32, away, diff > 0), (584, home, diff < 0)):
                 d.rounded_rectangle((left, y, left + 184, y + 56), radius=10,
-                                    fill=leading if value > other else neutral)
+                                    fill=leading if ahead else neutral)
                 text(left + 92, y + 28, value, 34, bold=True, anchor="mm")
-            text(400, y + 28, label, 30, muted, anchor="mm")
+            if label in ("Field goals", "Free throws"):
+                text(400, y + 17, label, 29, muted, anchor="mm")
+                text(400, y + 43, "made / attempted", 20, muted, anchor="mm")
+            else:
+                text(400, y + 28, label, 30, muted, anchor="mm")
     else:
         text(32, 492, "First-half team stats unavailable.", 30, muted)
 

@@ -37,15 +37,16 @@ class Store:
               choice INTEGER NOT NULL, mode TEXT NOT NULL, PRIMARY KEY(user,game));
         """)
 
-    def save(self, half, cap=None, *, final=None, window=(None, None), live=False):
+    def save(self, half, cap=None, *, final=None, window=(None, None), live=False, refresh_stats=False):
         game = f"{half.sport}:{half.event}"
         at = cap.at if cap else ""
         h = json.dumps(asdict(half))
         c = json.dumps(asdict(cap)) if cap else None
         with self.db:
             self.db.execute("INSERT OR IGNORE INTO games(game) VALUES (?)", (game,))
-            self.db.execute("INSERT OR IGNORE INTO cards(game,at,half,capture) VALUES (?,?,?,?)",
-                            (game, at, h, c))
+            self.db.execute("""INSERT INTO cards(game,at,half,capture) VALUES (?,?,?,?)
+                               ON CONFLICT(game,at) DO UPDATE SET half=excluded.half
+                               WHERE excluded.capture IS NULL AND ?""", (game, at, h, c, refresh_stats))
             row = self.db.execute("SELECT id,capture FROM cards WHERE game=? AND at=?", (game, at)).fetchone()
             if row["capture"] != c:
                 raise ValueError("conflicting quote for a frozen timestamp")

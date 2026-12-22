@@ -3,7 +3,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 from urllib.error import HTTPError
 
-from .espn import break_window, completed, espn, final_score, get_json, half, halftime, stamp
+from .espn import break_window, completed, espn, final_score, get_json, half, halftime, nfl_snapshot, stamp
 from .markets import archive_rows, archived, bovada, matches, verify_time
 from .store import LIVE_SECONDS
 
@@ -23,7 +23,7 @@ def load_summary(sport, event):
 
 
 def settle(store, sport, event, summary):
-    h = half(summary, sport, event)
+    h = half(summary, sport, event, fetch_nfl=nfl_snapshot)
     final = final_score(summary)
     if final:
         store.save(h, final=final, window=break_window(summary, sport))
