@@ -16,6 +16,12 @@ Built for Doc's Sports NFL shows; the same steps fit any talk-format show.
   (`NBA_CHANNEL_PROXY`, never printed). `nfl_audio_parser.nba_channel`
   exposes `download_audio` and `check_complete` (rejects audio under 95% of
   the reported length; uploads fetched too soon can be truncated).
+- When YouTube refuses that proxy too ("Sign in to confirm you're not a
+  bot"; from 2026-12-19 it did so nightly until 8 AM to noon ET), use
+  `NBA_CHANNEL_FALLBACK_PROXY` (`http://127.0.0.1:18935` on the VPS, agent
+  account only, YouTube hosts only). The NBA intake tries it by itself, once
+  per video. By hand: only after the normal proxy was refused, one video at a
+  time, never a parallel batch. It answers 429 past an hourly limit.
 - "Premium"/members-only videos cannot be fetched.
 
 ## Transcribing

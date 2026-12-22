@@ -15,6 +15,9 @@ Environment=HOME=/home/receptionist-agent
 Environment=USER=receptionist-agent
 Environment=PATH=/opt/decision-helper-bot/current/.venv/bin:/usr/local/bin:/usr/bin:/bin
 Environment=PYTHONDONTWRITEBYTECODE=1
+# Tried once per video when YouTube refuses the usual address (a local gate
+# that reaches only YouTube).
+Environment=NBA_CHANNEL_FALLBACK_PROXY=http://127.0.0.1:18935
 EnvironmentFile=-/home/receptionist-agent/.claude/auth.env
 EnvironmentFile=/home/receptionist-agent/.config/nfl-audio-parser/env
 UnsetEnvironment=ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN

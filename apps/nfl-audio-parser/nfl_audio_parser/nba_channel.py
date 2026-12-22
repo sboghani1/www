@@ -81,6 +81,10 @@ MIN_AUDIO_SHARE = 0.95
 # refuse the stream itself with HTTP 403 (2026-12-19: one minute after a bot
 # check, while every client on both routes stayed blocked); that is the same
 # block and is waited out the same way.
+# Before waiting, each video gets one try through NBA_CHANNEL_FALLBACK_PROXY
+# when that is set: from 2026-12-19 the check held every night from 2 AM to
+# between 8 AM and noon ET, longer than a run can wait. One try per video, so
+# the second address is used lightly.
 BOT_CHECK_WAITS = (60, 120, 300, 600, 900)
 BOT_CHECK_BUDGET = 2400  # seconds of waiting per run, across all videos
 PRIVATE_AVAILABILITY = {"subscriber_only", "premium_only", "needs_auth"}
@@ -256,6 +260,11 @@ def download_audio(
         datetime.fromtimestamp(int(published), UTC),
         float(reported) if isinstance(reported, (int, float)) and reported > 0 else None,
     )
+
+
+def _clear_source(directory: Path) -> None:
+    for leftover in directory.glob("source.*"):
+        leftover.unlink()
 
 
 def is_bot_check(message: str) -> bool:
@@ -767,6 +776,7 @@ class Runner:
         state_path: Path,
         store_binary: Path,
         proxy: str | None,
+        fallback_proxy: str | None = None,
         claude_binary: str,
         claude_model: str,
         config_path: Path = DEFAULT_CONFIG,
@@ -778,6 +788,7 @@ class Runner:
         self.state_path = state_path
         self.store_binary = store_binary
         self.proxy = proxy
+        self.fallback_proxy = fallback_proxy
         self.claude_binary = claude_binary
         self.claude_model = claude_model
         self.config_path = config_path
@@ -832,13 +843,23 @@ class Runner:
     def download(
         self, url: str, directory: Path
     ) -> tuple[Path, datetime, float | None]:
-        """``download_audio``, waiting out YouTube's passing bot check (or
-        its refusal of the audio stream)."""
+        """``download_audio``; when YouTube refuses the address (its bot
+        check, or the audio stream), one try through the fallback proxy, then
+        waiting the block out on the usual one."""
         waits = iter(BOT_CHECK_WAITS)
+        fallback = self.fallback_proxy
         while True:
             try:
                 return download_audio(url, directory, self.proxy)
             except RuntimeError as error:
+                if fallback and is_passing_block(str(error)):
+                    proxy, fallback = fallback, None
+                    self.log("YouTube refused this address; trying the fallback proxy")
+                    _clear_source(directory)
+                    try:
+                        return download_audio(url, directory, proxy)
+                    except RuntimeError as second:
+                        self.log(f"Fallback proxy: {str(second)[-300:]}")
                 pause = next(waits, None)
                 if (
                     not is_passing_block(str(error))
@@ -851,8 +872,7 @@ class Runner:
                     if is_bot_check(str(error))
                     else "refused the audio stream (HTTP 403)"
                 )
-            for leftover in directory.glob("source.*"):
-                leftover.unlink()
+            _clear_source(directory)
             self.bot_check_wait_left -= pause
             self.log(f"YouTube {kind}; retrying the download in {pause} s")
             self.sleep(pause)
@@ -985,6 +1005,8 @@ def main(argv: list[str] | None = None) -> int:
                     state_path=args.state,
                     store_binary=args.store_binary,
                     proxy=os.getenv("NBA_CHANNEL_PROXY", "").strip() or None,
+                    fallback_proxy=os.getenv("NBA_CHANNEL_FALLBACK_PROXY", "").strip()
+                    or None,
                     claude_binary=os.getenv("CLAUDE_BINARY", DEFAULT_CLAUDE_BINARY),
                     claude_model=os.getenv("NBA_CHANNEL_CLAUDE_MODEL", DEFAULT_CLAUDE_MODEL),
                     dry_run=args.dry_run,

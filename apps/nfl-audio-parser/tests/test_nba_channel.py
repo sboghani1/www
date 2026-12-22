@@ -306,6 +306,59 @@ def test_download_waits_out_a_passing_youtube_bot_check(tmp_path, monkeypatch) -
     assert sleeps == list(nba_channel.BOT_CHECK_WAITS[:2])
 
 
+def test_a_refused_address_gets_one_try_through_the_fallback_proxy(
+    tmp_path, monkeypatch
+) -> None:
+    """2026-12-22: the bot check held every night from 2 AM to late morning,
+    longer than a run waits, while a second address downloaded at once."""
+    import pytest
+
+    from nfl_audio_parser import nba_channel
+
+    usual, second = "http://127.0.0.1:1", "http://127.0.0.1:2"
+    asked: list[str] = []
+    working = {second}
+
+    def download_audio(url, directory, proxy):
+        asked.append(proxy)
+        if proxy not in working:
+            raise RuntimeError(BOT_CHECK)
+        return (directory / "source.m4a", datetime(2026, 12, 22, tzinfo=UTC), 205.0)
+
+    monkeypatch.setattr(nba_channel, "download_audio", download_audio)
+    sleeps: list[float] = []
+    runner = _runner(tmp_path, sleeps)
+    runner.fallback_proxy = second
+    runner.download("https://example.test/v", tmp_path)
+    assert (asked, sleeps) == ([usual, second], [])
+
+    # The usual address works: the fallback is never touched.
+    asked.clear()
+    working.add(usual)
+    runner.download("https://example.test/v", tmp_path)
+    assert asked == [usual]
+
+    # Both refused: one fallback try, then the usual waits on the usual address.
+    asked.clear()
+    working.clear()
+    with pytest.raises(RuntimeError, match="not a bot"):
+        runner.download("https://example.test/v", tmp_path)
+    assert asked.count(second) == 1
+    assert sleeps == list(nba_channel.BOT_CHECK_WAITS)
+
+    # A fault of the video itself says nothing about the address.
+    asked.clear()
+
+    def missing(url, directory, proxy):
+        asked.append(proxy)
+        raise RuntimeError("Unable to download YouTube audio: HTTP Error 404")
+
+    monkeypatch.setattr(nba_channel, "download_audio", missing)
+    with pytest.raises(RuntimeError, match="404"):
+        runner.download("https://example.test/v", tmp_path)
+    assert asked == [usual]
+
+
 def test_download_fails_other_errors_at_once_and_caps_bot_check_waits(
     tmp_path, monkeypatch
 ) -> None:
