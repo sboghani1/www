@@ -59,6 +59,17 @@ def test_real_halves_and_future_blindness(sport, event, score, stat):
     assert "no verified" in caption and not buttons and "999" not in caption
 
 
+@pytest.mark.parametrize("away,home,highlight", [(7, 5, "left"), (3, 5, "right"), (5, 5, None)])
+def test_stats_highlight_only_the_larger_value(sample, away, home, highlight):
+    h = replace(sample[2], stats=(("Made threes", away, home),))
+    with Image.open(BytesIO(png(h))) as image:
+        for side, box in (("left", (0, 0, image.width // 2, image.height)),
+                          ("right", (image.width // 2, 0, image.width, image.height))):
+            colors = image.crop(box).getcolors(image.width * image.height)
+            has_green = any(g > r + 30 and g > b + 15 for _, (r, g, b) in colors)
+            assert has_green == (side == highlight)
+
+
 def test_manual_requires_identity_evidence_and_break(sample):
     s, data, h, _ = sample
     for update in ({"event": "2"}, {"away_home": ["HST", "TRV"]}, {"evidence": " "},

@@ -8,6 +8,10 @@ Pass. `/results` shows the last ten choices with the score for the period
 actually graded. There is no wagering, bankroll, payment, paid data provider,
 Sheet, LLM or dependency on another Telegram bot.
 
+The **Scoring Summary** shows Q1, Q2 and halftime points for each team,
+plus the combined total. **Team Stats** compares verified first-half values
+side by side: the larger number is green and ties stay gray.
+
 ## Local setup and no-send preview
 
 From `apps/live-bet-tester` with Python 3.11+:

@@ -1,6 +1,5 @@
 """Telegram-sized card; the renderer never receives a final or a box score."""
 from io import BytesIO
-from textwrap import wrap
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -17,35 +16,49 @@ def font(size, bold=False):
 
 
 def png(h):
-    rows = (("Quarter 1", *h.q1), ("Quarter 2", *h.q2), *h.stats)
-    top = 260
-    footer = top + 64 * len(rows) + 22
-    story = wrap(h.story, 39)
-    image = Image.new("RGB", (800, footer + len(story) * 44 + 48), "#102337")
+    ink, muted = "#161824", "#585f6e"
+    border, neutral, leading = "#d9dde5", "#e9edf3", "#83cdaa"
+    stats_top = 516
+    footer = stats_top + (66 * len(h.stats) if h.stats else 54) + 22
+    story = [h.story] if font(30).getlength(h.story) <= 736 else h.story.replace(". ", ".\n").splitlines()
+    image = Image.new("RGB", (800, footer + len(story) * 40 + 28), "#f5f7fb")
     d = ImageDraw.Draw(image)
 
-    def text(x, y, value, size, color="white", *, bold=False, anchor="lm"):
+    def text(x, y, value, size, color=ink, *, bold=False, anchor="lm"):
         d.text((x, y), str(value), fill=color, font=font(size, bold), anchor=anchor)
 
-    text(32, 38, f"{h.sport.upper()}   /   HALFTIME", 31, "#83dfd1", bold=True)
-    text(32, 89, "AWAY", 23, "#bdccd6")
-    text(432, 89, "HOME", 23, "#bdccd6")
-    for i, x in enumerate((32, 432)):
-        text(x, 137, h.abbr[i], 51, bold=True)
-        text(x + 162, 137, h.scores[i], 58, "#83dfd1", bold=True)
-    d.line((32, 184, 768, 184), fill="#526578", width=2)
-    text(32, 221, "FIRST HALF", 28, "#bdccd6", bold=True)
-    for i, x in enumerate((550, 718)):
-        text(x, 221, h.abbr[i], 28, "#bdccd6", anchor="mm")
-    for n, (label, a, b) in enumerate(rows):
-        y = top + n * 64
-        if n % 2 == 0:
-            d.rounded_rectangle((20, y, 780, y + 60), radius=9, fill="#1b364c")
-        text(32, y + 30, label, 33)
-        text(550, y + 30, a, 34, bold=True, anchor="mm")
-        text(718, y + 30, b, 34, bold=True, anchor="mm")
+    text(32, 53, "Scoring Summary", 44, bold=True)
+    text(768, 53, f"{h.sport.upper()}  /  HALFTIME", 23, muted, bold=True, anchor="rm")
+    d.rounded_rectangle((32, 104, 768, 366), radius=26, outline=border, width=2)
+    columns = (350, 497, 660)
+    for x, label in zip(columns, ("Q1", "Q2", "Half")):
+        text(x, 135, label, 28, ink if label == "Half" else muted, bold=label == "Half", anchor="mm")
+    d.line((33, 166, 767, 166), fill=border, width=2)
+    scores = list(zip(h.abbr, h.q1, h.q2, h.scores))
+    scores.append(("TOTAL", sum(h.q1), sum(h.q2), sum(h.scores)))
+    for n, (name, q1, q2, total) in enumerate(scores):
+        y = 201 + n * 65
+        text(62, y, name, 32, muted if n == 2 else ink, bold=True)
+        for x, value in zip(columns, (q1, q2, total)):
+            text(x, y, value, 35, bold=x == columns[-1], anchor="mm")
+
+    text(32, 422, "Team Stats", 44, bold=True)
+    if h.stats:
+        text(32, 479, h.abbr[0], 33, bold=True)
+        text(768, 479, h.abbr[1], 33, bold=True, anchor="rm")
+        for n, (label, away, home) in enumerate(h.stats):
+            y = stats_top + n * 66
+            for left, value, other in ((32, away, home), (584, home, away)):
+                d.rounded_rectangle((left, y, left + 184, y + 56), radius=10,
+                                    fill=leading if value > other else neutral)
+                text(left + 92, y + 28, value, 34, bold=True, anchor="mm")
+            text(400, y + 28, label, 30, muted, anchor="mm")
+    else:
+        text(32, 492, "First-half team stats unavailable.", 30, muted)
+
+    d.line((32, footer - 13, 768, footer - 13), fill=border, width=2)
     for n, line in enumerate(story):
-        text(32, footer + 18 + 44 * n, line, 34, "#83dfd1")
+        text(32, footer + 20 + 40 * n, line, 30)
     out = BytesIO()
     image.save(out, "PNG")
     return out.getvalue()
