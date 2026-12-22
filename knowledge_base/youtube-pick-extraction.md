@@ -1,6 +1,6 @@
 # Extracting picks from YouTube picks shows
 
-Verified: 2026-11-23.
+Verified: 2026-12-22.
 
 How a free YouTube picks show becomes a list of graded, checkable picks.
 Built for Doc's Sports NFL shows; the same steps fit any talk-format show.
@@ -20,7 +20,9 @@ Built for Doc's Sports NFL shows; the same steps fit any talk-format show.
   bot"; from 2026-12-19 it did so nightly until 8 AM to noon ET), use
   `NBA_CHANNEL_FALLBACK_PROXY` (`http://127.0.0.1:18935` on the VPS, agent
   account only, YouTube hosts only). The NBA intake tries it by itself, once
-  per video. By hand: only after the normal proxy was refused, one video at a
+  per video. It is set in the intake's unit file, not in
+  `~/.config/nfl-audio-parser/env`, so a hand run passes the URL itself. By
+  hand: only after the normal proxy was refused, one video at a
   time, never a parallel batch. It answers 429 past an hourly limit.
 - "Premium"/members-only videos cannot be fetched.
 
