@@ -1,0 +1,134 @@
+import argparse
+import json
+import logging
+import os
+import sys
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+from urllib.error import HTTPError
+from zoneinfo import ZoneInfo
+
+from .card import png, prompt
+from .espn import SPORTS, break_window, espn, final_score, half, halftime
+from .markets import archive_rows, archived, manual
+from .store import Board, Store
+from .watch import load_summary, settle, tick
+
+ET = ZoneInfo("America/New_York")
+
+
+def slate_date(text):
+    return datetime.strptime(text, "%Y%m%d").strftime("%Y%m%d")
+
+
+def parser():
+    p = argparse.ArgumentParser(description="Live Bet Tester: private halftime practice, no wagers.")
+    p.add_argument("--db", type=Path, default=Path(os.getenv("LIVE_BET_DB", "live-bet.sqlite3")))
+    sub = p.add_subparsers(dest="cmd", required=True)
+    for cmd in ("slate", "watch"):
+        s = sub.add_parser(cmd, help="List a slate" if cmd == "slate" else "Capture and settle a dated slate")
+        s.add_argument("sport", choices=SPORTS)
+        s.add_argument("--date", type=slate_date, default=datetime.now(ET).strftime("%Y%m%d"))
+        if cmd == "watch":
+            s.add_argument("--nba-root", type=Path, default=Path("/var/lib/nba-live-odds"))
+            s.add_argument("--once", action="store_true")
+    for cmd in ("preview", "import"):
+        s = sub.add_parser(cmd, help="Render locally without writing the DB" if cmd == "preview"
+                           else "Import a replay or an observed halftime quote")
+        s.add_argument("sport", choices=SPORTS)
+        s.add_argument("event", help="ESPN event ID")
+        s.add_argument("--summary", type=Path, help="local ESPN summary JSON instead of network")
+        opts = s.add_mutually_exclusive_group()
+        opts.add_argument("--manual", type=Path, help="operator's timestamped quote observation")
+        opts.add_argument("--archive", type=Path, help="NBA collector captures.jsonl (raw/ beside it)")
+        if cmd == "preview":
+            s.add_argument("--out", type=Path, required=True)
+    sub.add_parser("settle", help="Refresh unsettled games from ESPN")
+    sub.add_parser("bot", help="Explicitly start private Telegram long polling")
+    return p
+
+
+def execute(a):
+    if a.cmd in {"preview", "import"}:
+        if not a.event.isdecimal():
+            raise ValueError("use a numeric ESPN event ID")
+        s = json.loads(a.summary.read_text()) if a.summary else load_summary(a.sport, a.event)
+        h = half(s, a.sport, a.event)
+        now = datetime.now(UTC)
+        cap = None
+        live = halftime(s["header"]["competitions"][0]["status"])
+        if a.manual:
+            data = json.loads(a.manual.read_text())
+            if a.cmd == "import" and (s.get("test_fixture") or data.get("test_fixture")):
+                raise ValueError("synthetic examples are preview/test only")
+            cap = manual(data, s, h, now)
+        if a.archive:
+            if a.sport != "nba":
+                raise ValueError("--archive is for the NBA collector only")
+            rows = archive_rows(a.archive).get(a.event)
+            if not rows:
+                raise ValueError("no eligible halftime row for this event")
+            for row in rows[:1] if live else rows:
+                try:
+                    cap = archived(a.archive, row, s, h, now)
+                    break
+                except (KeyError, ValueError, OSError) as exc:
+                    logging.warning("Rejected archive row %s: %s", row["captured_utc"], exc)
+            if not cap:
+                raise ValueError("no verified active halftime markets in archive")
+        if a.cmd == "import":
+            if s.get("test_fixture"):
+                raise ValueError("synthetic examples are preview/test only")
+            store = Store(a.db)
+            card = store.save(h, cap, final=final_score(s), window=break_window(s, a.sport), live=live)
+            print(f"Saved card {card} in {a.db}; " + (f"{len(cap.choices)} sides" if cap else "stats only"))
+        else:
+            caption, rows = prompt(Board(0, h, cap), "preview")
+            a.out.write_bytes(png(h))
+            print(caption, *(" | ".join(x for x, _ in row) for row in rows), str(a.out), sep="\n")
+        return
+    if a.cmd == "slate":
+        events = espn(a.sport, "scoreboard", dates=a.date)["events"]
+        print(f"{a.sport.upper()} {a.date} · {len(events)} games")
+        for e in events:
+            print(e["id"], e["date"], e["shortName"], e["status"]["type"]["name"])
+        return
+    store = Store(a.db)
+    if a.cmd == "bot":
+        from .bot import run
+        run(store)
+    elif a.cmd == "settle":
+        for sport, event in store.unsettled():
+            if settle(store, sport, event, load_summary(sport, event)):
+                print(f"Settled {sport} {event}")
+    elif a.cmd == "watch":
+        path = a.nba_root / "nba" / a.date / "captures.jsonl"
+        while True:
+            try:
+                cards, done = tick(store, a.sport, a.date, path)
+                print(f"{a.sport} {a.date}: captured cards {cards or 'none'}", flush=True)
+                if a.once or done:
+                    return
+            except HTTPError as exc:
+                if exc.code in (401, 403, 429) or a.once:
+                    raise
+                logging.warning("HTTP %s; retrying next poll", exc.code)
+            except (TimeoutError, ConnectionError) as exc:
+                if a.once:
+                    raise
+                logging.warning("Network error: %s; retrying next poll", exc)
+            time.sleep(60)
+
+
+def main():
+    os.umask(0o077)
+    args = parser().parse_args()
+    try:
+        execute(args)
+    except (ValueError, KeyError, IndexError, OSError) as exc:
+        sys.exit(f"live-bet-tester: {exc}")
+
+
+if __name__ == "__main__":
+    main()

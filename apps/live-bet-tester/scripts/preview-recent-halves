@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+if [ "$#" -ne 1 ]; then
+    echo "Usage: preview-recent-halves OUTPUT_DIRECTORY" >&2
+    exit 2
+fi
+app=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+mkdir -p "$1"
+for example in nba-401910149 nfl-401873133; do
+    "$app/.venv/bin/live-bet-tester" preview "${example%-*}" "${example#*-}" \
+        --summary "$app/examples/$example.json" --out "$1/$example.png"
+done

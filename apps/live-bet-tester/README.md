@@ -1,0 +1,158 @@
+# Live Bet Tester
+
+Private, pull-only NBA/NFL halftime practice in Telegram. `/live` lists fresh
+captured cards; `/replay` shows completed games as they stood at halftime.
+Open a game for a phone-sized PNG, a short score explanation and the available
+**full-game** and **second-half-only** spreads/totals. Tap one priced side or
+Pass. `/results` shows the last ten choices with the score for the period
+actually graded. There is no wagering, bankroll, payment, paid data provider,
+Sheet, LLM or dependency on another Telegram bot.
+
+## Local setup and no-send preview
+
+From `apps/live-bet-tester` with Python 3.11+:
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -e '.[test]'
+. .venv/bin/activate
+python -m pytest -q
+scripts/preview-recent-halves /tmp/half-cards
+```
+
+`preview` prints the exact caption/buttons and writes only the requested PNG.
+It never opens the bot or its database. The two bundled ESPN replays need
+neither network nor credentials: Washington 49 at Brooklyn 51 (NBA; 5 vs 10
+made threes), Miami 7 at Green Bay 14 (NFL; 110 vs 185 drive yards),
+December 20, 2026. **Neither has a verified book quote bundled.** They can
+be browsed as stats-only replays, without a pick. Sources: [examples](examples/README.md).
+
+```sh
+mkdir -p data
+export LIVE_BET_DB="$PWD/data/practice.sqlite3"
+live-bet-tester import nba 401910149 --summary examples/nba-401910149.json
+live-bet-tester import nfl 401873133 --summary examples/nfl-401873133.json
+
+# Test teams and invented TEST FIXTURE prices, never a historical book line:
+live-bet-tester preview nba 900000001 --summary tests/fixtures/synthetic-summary.json \
+  --manual tests/fixtures/synthetic-quotes.json --out /tmp/fixture-card.png
+```
+
+The offline Telegram-handler test exercises opening a replay, receiving the
+PNG/keyboard, locking one side, grading and a duplicate tap. Fixture files
+are rejected by `import`. For another past game, `slate nba --date YYYYMMDD`
+or `slate nfl --date YYYYMMDD` finds the ESPN ID; `preview SPORT ID --out
+FILE.png` and `import SPORT ID` fetch its public summary when `--summary` is
+omitted. `import` with no prices never invents a market.
+
+## Bring actual quotes to a replay
+
+**Existing NBA captures (preferred).** On an authorized local copy of an
+[nba-live-odds](../nba-live-odds/README.md) date directory, keep
+`captures.jsonl` and the matching `raw/bovada_<stamp>.json.gz` together.
+Import per ESPN ID, for example:
+
+```sh
+live-bet-tester import nba 401910149 \
+  --archive /var/lib/nba-live-odds/nba/20261220/captures.jsonl
+```
+
+This example needs a real archive; success for this particular event is not
+assumed. Import prefers the newest **verified** observation. The raw live
+event must match league, teams, tip and collector event ID. The ESPN score
+must match halftime, the timestamp must be inside the break, the feed update
+must be recent, and both sides of each main market must be open and priced.
+Q1, pregame, late Q3, flagged stale lines, ambiguous duplicates and suspended
+markets are not substitutes. See CLI warnings for rejected observations.
+
+**Manual import (either sport).** Transcribe an actual open halftime quote
+from an operator-owned timestamped record or a permitted free source.
+`tests/fixtures/synthetic-quotes.json` illustrates the JSON shape, **not**
+values to reuse. Create a separate JSON file recording the actual book,
+sport, event, `away_home` ESPN abbreviations, `checkpoint: "halftime"`,
+timezone-qualified `captured_at`, and `evidence` identifying the original
+observation (for example a local receipt filename; no account details).
+For each offered market give `period` (`game`/`2h`), `market`
+(`spread`/`total`), `status: "open"`, the book's boolean `include_ot` rule,
+and two `outcomes` with signed lines and American prices. Use away/home or
+over/under. Omit unobserved markets; do not copy the fixture flag, infer a
+line from the score, or use a closing line. The operator attests the
+observation; the importer checks its identity and timing, not the contents
+of a receipt.
+
+```sh
+live-bet-tester preview nfl 401873133 --manual /path/to/observed.json --out /tmp/replay.png
+live-bet-tester import nfl 401873133 --manual /path/to/observed.json
+```
+
+## This week's live flow
+
+1. Preview the free schedules. For December 25, 2026, ESPN listed five NBA
+   games (starting SA at NY) and three NFL games (starting GB at CHI).
+   Dates are slates in US/Eastern; printed starts and quotes are UTC.
+
+   ```sh
+   live-bet-tester slate nba --date 20261225
+   live-bet-tester slate nfl --date 20261225
+   live-bet-tester watch nfl --date 20261225 --once
+   ```
+
+2. Run one watcher per sport/date in the same private DB. Without `--once`
+   it polls every 60s until the slate is over; without `--date` it chooses
+   today's Eastern slate at startup. Run during the games, not a week in
+   advance. **The watcher never sends Telegram messages.**
+
+   ```sh
+   live-bet-tester watch nfl --date 20261225
+   # Separate process, where the normal NBA collector's output is readable:
+   live-bet-tester watch nba --date 20261225 --nba-root /var/lib/nba-live-odds
+   ```
+
+   NBA reads the existing collector's files without changing or starting
+   it. If that collector is not running, there are no automatic NBA
+   prices. NFL reads the public Bovada `football?lang=en&liveOnly=true`
+   feed only during confirmed ESPN halftime, once per poll for the whole
+   slate. A current event modification is required to reject stale replies.
+   Both watchers stop on access/rate denials; do not bypass them. The NFL
+   feed returned **HTTP 403 on the development host**; NFL capture parsing
+   and settlement were exercised offline, not verified against a live book
+   here. A fresh genuine manual observation can be imported at halftime
+   instead; it needs the public ESPN summary or a current saved copy.
+
+3. **Only when ready for actual private Telegram use**, configure a dedicated
+   bot independently. Set `LIVE_BET_BOT_TOKEN`, `LIVE_BET_BOT_USERNAME`
+   (checked against Telegram at startup), `LIVE_BET_USER_ID` (positive
+   allowlisted Telegram user ID) and `LIVE_BET_DB` in a private environment.
+   Do not reuse Mel/Bell tokens or paste credentials into chat or this repo.
+   In a separate process with the same DB:
+
+   ```sh
+   live-bet-tester bot
+   ```
+
+   In that bot's private DM use `/live`, `/replay`, `/results`. No group,
+   channel or other person can open or answer a card. There are no proactive
+   pushes. A live offer expires after two minutes or on replacement; a live
+   tap rechecks ESPN halftime. Outages, missing captures and gaps between
+   collector polls may correctly yield an empty board. If a watcher stopped
+   before a final, refresh locally with `live-bet-tester settle`.
+
+## Data and grading
+
+- The prompt receives only quarter-one/two scores, names and first-half
+  statistics. NBA made shots come from scoring plays reconciled to each
+  team's half score. NFL drive yards and offensive plays use first-half
+  drives, not a final box score. Incomplete detail can leave just the
+  quarter splits. No game story, prediction, final, Q3 play, or full-game
+  aggregate goes into the replay card.
+- Separate SQLite records store immutable quote cards, the cards issued to
+  the private user, one choice per game, and official final/period scores.
+  At a final, settle the chosen signed handicap or over/under line exactly;
+  equality is a push. Pass is ungraded. Second-half scoring subtracts the
+  official halftime score, not the original lead twice. Bovada's
+  [game segment rules](https://www.bovada.lv/help/sports-faq/game-segments)
+  include OT for its main second-half markets. Manual observations must give
+  their own OT rule.
+- Use a private local DB per operator. No Telegram/network activity occurs
+  during offline tests or previews with `--summary`; no production service
+  or deployment is configured.

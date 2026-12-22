@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "live-bet-tester"
+version = "0.1.0"
+description = "Private NBA and NFL halftime practice cards"
+requires-python = ">=3.11"
+dependencies = ["Pillow>=10.3,<14", "python-telegram-bot>=22,<23"]
+
+[project.optional-dependencies]
+test = ["pytest>=8,<10"]
+
+[project.scripts]
+live-bet-tester = "live_bet.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["live_bet*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

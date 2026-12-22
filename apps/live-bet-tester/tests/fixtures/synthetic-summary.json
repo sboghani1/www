@@ -1,0 +1,19 @@
+{
+  "test_fixture": true,
+  "header": {
+    "id": "900000001",
+    "league": {"slug": "nba"},
+    "competitions": [{
+      "date": "2026-01-01T18:00Z",
+      "status": {"type": {"name": "STATUS_FINAL", "completed": true, "state": "post"}},
+      "competitors": [
+        {"homeAway":"away","team":{"id":"1","displayName":"Test Travelers","abbreviation":"TRV"},"score":"101","linescores":[{"displayValue":"20"},{"displayValue":"28"},{"displayValue":"19"},{"displayValue":"24"},{"displayValue":"10"}]},
+        {"homeAway":"home","team":{"id":"2","displayName":"Test Hosts","abbreviation":"HST"},"score":"99","linescores":[{"displayValue":"22"},{"displayValue":"18"},{"displayValue":"28"},{"displayValue":"23"},{"displayValue":"8"}]}
+      ]
+    }]
+  },
+  "plays": [
+    {"type":{"text":"End Period"},"period":{"number":2},"wallclock":"2026-01-01T19:00:00Z"},
+    {"type":{"text":"Start Period"},"period":{"number":3},"wallclock":"2026-01-01T19:15:00Z"}
+  ]
+}

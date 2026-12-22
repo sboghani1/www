@@ -1,0 +1,29 @@
+---
+name: live-bet-tester
+description: Preview NBA or NFL halftime practice cards, import verified halftime quotes and run the standalone private Live Bet Tester watcher; no wagering or paid providers.
+---
+
+# Live Bet Tester
+
+Use the [standalone operator guide](../../../apps/live-bet-tester/README.md);
+run its `live-bet-tester` commands from `apps/live-bet-tester`. Use only the
+private local DB selected by the operator. Do not start a bot or deploy a
+service as part of a preview.
+
+1. Identify sport, Eastern slate date and ESPN event ID with `slate`. For a
+   no-network replay, use one of the bundled ESPN summaries in `examples`.
+2. Start with `preview`. For recent NBA games prefer the existing local
+   collector `captures.jsonl` **and raw gzip**. For either sport accept
+   an operator-supplied genuine, timestamped halftime observation via
+   `--manual`. Report the actual book, time, available and missing periods.
+   Missing markets stay missing; do not use fixture, opening or closing
+   prices, paid APIs, account credentials or proxies.
+3. Use `import` for the chosen game/quote when asked to save it. For current
+   games use `watch SPORT --date YYYYMMDD --once` to inspect one tick; start
+   sustained watching only when requested. NBA follows the existing
+   collector archive; NFL reads a free live feed during halftime. Stop on
+   access denial. `settle` updates official results after games finish.
+4. The separately launched, allowlisted Telegram bot supports `/live`,
+   `/replay` and `/results`. If asked for a dry run, show the PNG and exact
+   keyboard from `preview` instead. Do not send a Telegram message, ask for
+   tokens, place a wager, or touch Mel or Bell.
