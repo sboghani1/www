@@ -15,6 +15,7 @@ from telegram.helpers import create_deep_linked_url
 
 from .card import png, prompt
 from .espn import halftime
+from .keychain import configured_token
 from .watch import load_summary
 
 
@@ -118,10 +119,10 @@ def configured_app(store, send_practice=None, refresh_group=None):
     user = int(os.environ["LIVE_BET_USER_ID"])
     if user <= 0:
         raise ValueError("LIVE_BET_USER_ID must be a positive private user ID")
-    token = os.environ["LIVE_BET_BOT_TOKEN"].strip()
     expected = os.environ["LIVE_BET_BOT_USERNAME"].strip().lstrip("@").lower()
-    if not token or not expected:
-        raise ValueError("set a dedicated bot token and expected username")
+    token = configured_token(expected)
+    if not expected:
+        raise ValueError("set the expected bot username")
 
     async def verify(app):
         if app.bot.username.lower() != expected:

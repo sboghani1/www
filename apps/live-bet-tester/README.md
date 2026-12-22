@@ -126,9 +126,18 @@ live-bet-tester import nfl 401873133 --manual /path/to/observed.json
    instead; it needs the public ESPN summary or a current saved copy.
 
 3. **Only when ready for actual private Telegram use**, configure a dedicated
-   bot independently. Set `LIVE_BET_BOT_TOKEN`, `LIVE_BET_BOT_USERNAME`
+   bot independently. Set `LIVE_BET_BOT_USERNAME`
    (checked against Telegram at startup), `LIVE_BET_USER_ID` (positive
    allowlisted Telegram user ID) and `LIVE_BET_DB` in a private environment.
+   On macOS, run `live-bet-tester keychain-setup YOUR_BOT_USERNAME` once.
+   Enter the replacement token only at its hidden prompt. Enrollment verifies
+   the username via Telegram, saves a generic password (service `live-bet-tester`,
+   account the lowercase bot username) in the current user's login Keychain,
+   then reads it back. It does not send a message or start a poller. Subsequent
+   starts read it directly; no token on the command line or in a file. A locked
+   Keychain may require a macOS unlock. To rotate, explicitly rerun enrollment
+   with `--replace`. Existing env-based setups, including Linux, use
+   `LIVE_BET_BOT_TOKEN`; leave that variable unset to use Keychain on macOS.
    Do not reuse Mel/Bell tokens or paste credentials into chat or this repo.
    In a separate process with the same DB:
 

@@ -45,6 +45,9 @@ def parser():
         if cmd == "preview":
             s.add_argument("--out", type=Path, required=True)
     sub.add_parser("settle", help="Refresh unsettled games from ESPN")
+    keychain = sub.add_parser("keychain-setup", help="Enroll the bot token once in macOS login Keychain")
+    keychain.add_argument("username")
+    keychain.add_argument("--replace", action="store_true", help="Explicitly replace a rotated token")
     bot = sub.add_parser("bot", help="Explicitly start private Telegram long polling")
     action = bot.add_mutually_exclusive_group()
     action.add_argument("--send-practice", nargs=4, metavar=("PNG", "CAPTION", "OPTION_1", "OPTION_2"),
@@ -55,6 +58,11 @@ def parser():
 
 
 def execute(a):
+    if a.cmd == "keychain-setup":
+        import asyncio
+        from .keychain import enroll
+        asyncio.run(enroll(a.username, a.replace))
+        return
     if a.cmd in {"preview", "import"}:
         if not a.event.isdecimal():
             raise ValueError("use a numeric ESPN event ID")
