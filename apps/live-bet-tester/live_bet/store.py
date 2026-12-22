@@ -35,6 +35,10 @@ class Store:
             CREATE TABLE IF NOT EXISTS picks (
               user INTEGER, game TEXT REFERENCES games, card INTEGER REFERENCES cards,
               choice INTEGER NOT NULL, mode TEXT NOT NULL, PRIMARY KEY(user,game));
+            CREATE TABLE IF NOT EXISTS practice_photos (
+              id INTEGER PRIMARY KEY, bot INTEGER NOT NULL, user INTEGER NOT NULL,
+              digest TEXT NOT NULL, options TEXT NOT NULL, message INTEGER,
+              choice INTEGER CHECK(choice IN (1,2)), UNIQUE(bot,user,digest));
         """)
 
     def save(self, half, cap=None, *, final=None, window=(None, None), live=False, refresh_stats=False):
@@ -132,3 +136,30 @@ class Store:
 
     def unsettled(self):
         return [r[0].split(":") for r in self.db.execute("SELECT game FROM games WHERE final IS NULL")]
+
+    def reserve_photo(self, bot, user, digest, options):
+        # Reserve before sending: Telegram can deliver a photo even if its response times out.
+        with self.db:
+            row = self.db.execute("""
+                INSERT INTO practice_photos(bot,user,digest,options) VALUES (?,?,?,?)
+                ON CONFLICT(bot,user,digest) DO NOTHING RETURNING id
+            """, (bot, user, digest, json.dumps(options))).fetchone()
+            if row is None:
+                raise ValueError("Send already attempted for this image. Check the private chat; not resending.")
+            return row["id"]
+
+    def confirm_photo(self, card, message):
+        with self.db:
+            self.db.execute("UPDATE practice_photos SET message=? WHERE id=?", (message, card))
+
+    def choose_photo(self, card, bot, user, message, choice):
+        if choice not in (None, 1, 2):
+            raise ValueError("Unknown practice option.")
+        with self.db:
+            row = self.db.execute("""
+                UPDATE practice_photos SET choice=? WHERE id=? AND bot=? AND user=? AND message=?
+                RETURNING options
+            """, (choice, card, bot, user, message)).fetchone()
+            if row is None:
+                raise ValueError("This practice card is unavailable.")
+            return json.loads(row["options"])

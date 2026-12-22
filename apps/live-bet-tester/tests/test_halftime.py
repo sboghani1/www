@@ -14,7 +14,7 @@ from PIL import Image
 from telegram.ext import CallbackQueryHandler, CommandHandler
 
 from live_bet import espn, watch
-from live_bet.bot import allowed, configured_app
+from live_bet.bot import allowed, configured_app, send_photo_once
 from live_bet.card import png, prompt
 from live_bet.espn import break_window, final_score, half, stamp
 from live_bet.markets import archive_rows, archived, bovada, manual
@@ -306,3 +306,57 @@ def test_private_replay_telegram_flow_without_network(sample, tmp_path, monkeypa
     q.data = keys[-1][0].callback_data
     asyncio.run(callback(update, ctx))
     assert q.answer.call_args.kwargs["show_alert"] and "locked" in q.answer.call_args.args[0]
+
+
+def test_private_photo_two_options_and_undo(tmp_path, monkeypatch):
+    for key, value in {"LIVE_BET_USER_ID": "7", "LIVE_BET_BOT_TOKEN": "123:unused",
+                       "LIVE_BET_BOT_USERNAME": "unused_test_bot"}.items():
+        monkeypatch.setenv(key, value)
+    photo = tmp_path / "practice.png"
+    Image.new("RGB", (40, 40)).save(photo)
+    db = tmp_path / "photos.db"
+    store = Store(db)
+    user = SimpleNamespace(type="private", id=7)
+    bot = SimpleNamespace(id=3, get_chat=AsyncMock(return_value=user),
+                          send_photo=AsyncMock(return_value=SimpleNamespace(message_id=19)))
+    args = (bot, 7, photo, "Approved caption", "First", "Second")
+    asyncio.run(send_photo_once(store, *args))
+    sent = bot.send_photo.call_args.kwargs
+    assert sent["caption"] == args[3] and sent["photo"] == photo.read_bytes() and sent["chat_id"] == 7
+    with pytest.raises(ValueError, match="already attempted"):
+        asyncio.run(send_photo_once(store, *args))
+    bot.send_photo.assert_awaited_once()
+    store.db.close()
+    store = Store(db)
+    app = configured_app(store)
+    handler = next(h for h in app.handlers[0] if isinstance(h, CallbackQueryHandler)
+                   and h.pattern.match("photo:1:undo"))
+    msg = SimpleNamespace(message_id=19, reply_markup=sent["reply_markup"])
+    q = SimpleNamespace(answer=AsyncMock(), message=msg, edit_message_reply_markup=AsyncMock())
+    ctx = SimpleNamespace(bot=bot)
+    u = SimpleNamespace(effective_chat=user, effective_user=user, callback_query=q)
+    for action, expected in [(1, ["✓ First", "Second", "Undo"]), (2, ["First", "✓ Second", "Undo"]),
+                             ("undo", ["First", "Second", "Undo"])]:
+        q.data = f"photo:1:{action}"
+        asyncio.run(handler.callback(u, ctx))
+        msg.reply_markup = q.edit_message_reply_markup.call_args.kwargs["reply_markup"]
+        assert [row[0].text for row in msg.reply_markup.inline_keyboard] == expected
+    assert not store.recent(7)
+    msg.message_id = 20
+    q.data = "photo:1:2"
+    asyncio.run(handler.callback(u, ctx))
+    assert q.answer.call_args.kwargs.get("show_alert") and q.edit_message_reply_markup.await_count == 3
+
+
+def test_uncertain_photo_delivery_is_not_retried(tmp_path):
+    photo = tmp_path / "card.png"
+    Image.new("RGB", (40, 40)).save(photo)
+    store = Store(tmp_path / "photos.db")
+    bot = SimpleNamespace(id=3, get_chat=AsyncMock(return_value=SimpleNamespace(type="private", id=7)),
+                          send_photo=AsyncMock(side_effect=TimeoutError))
+    args = (store, bot, 7, photo, "Approved caption", "First", "Second")
+    with pytest.raises(TimeoutError):
+        asyncio.run(send_photo_once(*args))
+    with pytest.raises(ValueError, match="already attempted"):
+        asyncio.run(send_photo_once(*args))
+    bot.send_photo.assert_awaited_once()

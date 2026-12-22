@@ -1,6 +1,6 @@
 # Live Bet Tester
 
-Private, pull-only NBA/NFL halftime practice in Telegram. `/live` lists fresh
+Private NBA/NFL halftime practice in Telegram. `/live` lists fresh
 captured cards; `/replay` shows completed games as they stood at halftime.
 Open a game for a phone-sized PNG, a short score explanation and the available
 **full-game** and **second-half-only** spreads/totals. Tap one priced side or
@@ -137,11 +137,23 @@ live-bet-tester import nfl 401873133 --manual /path/to/observed.json
    ```
 
    In that bot's private DM use `/live`, `/replay`, `/results`. No group,
-   channel or other person can open or answer a card. There are no proactive
+   channel or other person can open or answer a card. There are no automatic
    pushes. A live offer expires after two minutes or on replacement; a live
    tap rechecks ESPN halftime. Outages, missing captures and gaps between
    collector polls may correctly yield an empty board. If a watcher stopped
    before a final, refresh locally with `live-bet-tester settle`.
+
+### One private photo with two choices and Undo
+
+For an explicitly approved practice image, caption and button labels, start
+the dedicated poller with `live-bet-tester bot --send-practice PNG CAPTION
+OPTION_1 OPTION_2` (quote each text argument). The recipient must already
+have started the bot in private. Do not start a second poller for the token.
+This sends one photo; tapping either option marks it, and **Undo** clears the
+selection on that same message. No score is revealed or graded. Leave the
+poller running for taps. On restart, use plain `bot` with the same DB.
+The sender reserves each image before delivery. If delivery is uncertain,
+check the private chat; do not resend automatically or use another DB.
 
 ## Data and grading
 

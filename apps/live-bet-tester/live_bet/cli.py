@@ -45,7 +45,9 @@ def parser():
         if cmd == "preview":
             s.add_argument("--out", type=Path, required=True)
     sub.add_parser("settle", help="Refresh unsettled games from ESPN")
-    sub.add_parser("bot", help="Explicitly start private Telegram long polling")
+    bot = sub.add_parser("bot", help="Explicitly start private Telegram long polling")
+    bot.add_argument("--send-practice", nargs=4, metavar=("PNG", "CAPTION", "OPTION_1", "OPTION_2"),
+                     help="Send one approved practice photo to the private user and handle choices / Undo")
     return p
 
 
@@ -98,7 +100,7 @@ def execute(a):
     store = Store(a.db)
     if a.cmd == "bot":
         from .bot import run
-        run(store)
+        run(store, a.send_practice)
     elif a.cmd == "settle":
         for sport, event in store.unsettled():
             if settle(store, sport, event, load_summary(sport, event)):
