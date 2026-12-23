@@ -92,6 +92,14 @@ BOT_CHECK_BUDGET = 2400  # seconds of waiting per run, across all videos
 FALLBACK_PROXY = "http://127.0.0.1:18935"  # the VPS gate; reaches only YouTube
 FALLBACK_LOCK = Path("/var/lib/decision-helper-bot/youtube-fallback.lock")
 FALLBACK_GAP = 60  # seconds between two videos on the fallback
+# yt-dlp's command line retries a stalled or dropped audio download 10 times,
+# but called from Python it retries none (``retries`` unset means 0): one 20 s
+# read timeout on the fallback route (2026-12-23) spent that video's only try
+# there for the run. A retry asks the same stream again from where it stopped,
+# not the video page, so it spends no video of the gate's budget; a 403 on the
+# stream is still not retried (it is the block, handled above).
+DOWNLOAD_RETRIES = 3
+SOCKET_TIMEOUT = 20  # seconds; yt-dlp's own default, named so tests can shorten it
 PRIVATE_AVAILABILITY = {"subscriber_only", "premium_only", "needs_auth"}
 MONTHS = {
     name: number
@@ -247,6 +255,8 @@ def download_audio(
         "noprogress": True,
         "format": "bestaudio/best",
         "outtmpl": str(directory / "source.%(ext)s"),
+        "retries": DOWNLOAD_RETRIES,
+        "socket_timeout": SOCKET_TIMEOUT,
     }
     if proxy:
         options["proxy"] = proxy

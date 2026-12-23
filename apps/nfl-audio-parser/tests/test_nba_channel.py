@@ -591,3 +591,55 @@ def test_only_youtubes_refusal_of_the_stream_counts_as_a_passing_block() -> None
     assert not nba_channel.is_passing_block(
         "ERROR: [youtube] abc: Sign in to confirm your age."
     )
+
+
+def test_download_audio_retries_a_stalled_audio_stream(tmp_path, monkeypatch) -> None:
+    """yt-dlp called from Python retries no download unless told to, so one
+    stalled read on the stream used to fail the video (2026-12-23). A real
+    yt-dlp download from a local server whose first stream request stalls."""
+    import http.server
+    import threading
+    import time
+
+    from nfl_audio_parser import nba_channel
+
+    body = b"\x00" * 4096
+    asks: list[str] = []
+    stalled = threading.Event()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args) -> None:
+            pass
+
+        def do_GET(self) -> None:
+            asks.append(self.headers.get("Range") or "")
+            # The first ask is yt-dlp looking at the link; stall the next one,
+            # the download itself, past the socket timeout.
+            if len(asks) == 2:
+                stalled.wait(5)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/mp4")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Last-Modified", "Wed, 23 Dec 2026 12:00:00 GMT")
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except OSError:
+                pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(nba_channel, "SOCKET_TIMEOUT", 0.5)
+    try:
+        audio, published, _ = nba_channel.download_audio(
+            f"http://127.0.0.1:{server.server_address[1]}/show.m4a", tmp_path, None
+        )
+    finally:
+        stalled.set()
+        server.shutdown()
+        server.server_close()
+    assert audio.read_bytes() == body
+    assert published == datetime(2026, 12, 23, 12, tzinfo=UTC)
+    assert len(asks) >= 3
