@@ -169,8 +169,13 @@ check the private chat; do not resend automatically or use another DB.
 
 1. Create a private Telegram **group**, add the intended people yourself,
    then add the dedicated bot. The bot does not find contacts, invite anyone,
-   or post merely because it was added. A broadcast channel, public group,
-   or channel-linked discussion group cannot be a destination.
+   or post merely because it was added. Broadcast channels and public groups
+   cannot be destinations. Channel-linked discussion groups are denied by
+   default. One non-public discussion group per bot/owner can be explicitly
+   authorized locally by pinning both its verified numeric group ID and its
+   current linked channel ID. `/allowgroup` alone cannot create that exception.
+   The bot checks the pair on use and never treats the linked channel as an
+   authorized destination. `/disallowgroup` revokes the exception too.
 2. As the configured owner (`LIVE_BET_USER_ID`), send `/allowgroup@YourBot`
    **in that group**, from your personal account. The bot replies with the
    numeric group ID and tells members what a tap records. Use

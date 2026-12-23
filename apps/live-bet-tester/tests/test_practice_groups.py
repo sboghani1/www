@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 from telegram.error import Forbidden
 
-from live_bet.bot import configured_app, private_results, refresh_group_card
+from live_bet.bot import configured_app, private_group, private_results, refresh_group_card
 from live_bet.store import Store
 
 
@@ -189,3 +189,29 @@ def test_private_link_fails_closed_across_cards_chats_and_membership(tmp_path):
     assert "No results shown" in msg.reply_text.await_args.args[0]
     store.set_group(3, 7, -20, enabled=False)
     assert store.voter_roster(3, 7, 1, -20, 8) is None
+
+
+def test_one_explicit_linked_discussion_group_only(tmp_path):
+    path = tmp_path / "linked.db"
+    store = Store(path)
+    g = NS(id=-20, type="supergroup", username=None, active_usernames=(), linked_chat_id=-90)
+    bot = NS(id=3, get_chat=AsyncMock(return_value=g))
+    def eligible(owner=7):
+        return asyncio.run(private_group(bot, g.id, store, owner))
+    assert not eligible()
+    store.authorize_linked_group(3, 7, -20, -90)
+    store.db.close()
+    store = Store(path)
+    assert eligible() and store.group_allowed(3, 7, -20) and not eligible(owner=8)
+    with pytest.raises(ValueError, match="different group/channel"):
+        store.authorize_linked_group(3, 7, -30, -90)
+    assert not store.group_allowed(3, 7, -30)
+    for changes in ({"id": -30}, {"type": "channel", "id": -90}, {"linked_chat_id": -91},
+                    {"linked_chat_id": None}, {"username": "public"}, {"active_usernames": ("public",)}):
+        vals = vars(g).copy()
+        vars(g).update(changes)
+        assert not eligible()
+        vars(g).update(vals)
+    store.set_group(3, 7, -20, enabled=False)
+    store.set_group(3, 7, -20, enabled=True)
+    assert not eligible()

@@ -40,10 +40,11 @@ def photo_keyboard(card, options, selected=None, *, group=None, username=None):
     return InlineKeyboardMarkup(rows)
 
 
-async def private_group(bot, chat_id):
+async def private_group(bot, chat_id, store, owner):
     chat = await bot.get_chat(chat_id)
     return (chat.id == chat_id and chat.type in ("group", "supergroup") and not chat.username
-            and not chat.active_usernames and not chat.linked_chat_id)
+            and not chat.active_usernames and (not chat.linked_chat_id or chat.type == "supergroup")
+            and chat.linked_chat_id == store.pinned_channel(bot.id, owner, chat_id))
 
 
 async def send_photo_once(store, bot, user, path, caption, first, second):
@@ -73,7 +74,7 @@ async def edit_photo_keyboard(edit, markup, **kwargs):
 
 async def refresh_group_card(store, bot, owner, chat, game):
     card, message, options = store.group_post(bot.id, owner, chat, game)
-    if not await private_group(bot, chat):
+    if not await private_group(bot, chat, store, owner):
         raise ValueError("The destination is not a private group.")
     markup = photo_keyboard(card, options, group=chat, username=bot.username)
     await edit_photo_keyboard(bot.edit_message_reply_markup, markup, chat_id=chat, message_id=message)
@@ -88,7 +89,7 @@ async def private_results(update, context, store, owner, card, group):
         await msg.reply_text(denied)
         return
     try:
-        private = await private_group(context.bot, group)
+        private = await private_group(context.bot, group, store, owner)
         member = await context.bot.get_chat_member(group, actor.id) if private else None
     except TelegramError:
         await msg.reply_text("Couldn’t verify group membership. No results shown.")
@@ -182,7 +183,7 @@ def configured_app(store, send_practice=None, refresh_group=None):
         if not (msg and actor and actor.id == user and not msg.sender_chat and chat.type in ("group", "supergroup")):
             return
         enable = msg.text.split()[0].split("@")[0].lower() == "/allowgroup"
-        if enable and not await private_group(context.bot, chat.id):
+        if enable and not await private_group(context.bot, chat.id, store, user):
             return
         store.set_group(context.bot.id, user, chat.id, enabled=enable)
         await msg.reply_text(
@@ -209,7 +210,7 @@ def configured_app(store, send_practice=None, refresh_group=None):
                 raise ValueError("Use the numeric group ID shown by /allowgroup.") from None
             if not store.group_allowed(context.bot.id, user, target):
                 raise ValueError("Authorize this private group with /allowgroup first.")
-            if not await private_group(context.bot, target):
+            if not await private_group(context.bot, target, store, user):
                 raise ValueError("The destination is not a private group.")
             card, options = store.reserve_group_post(context.bot.id, user, photo.message_id, target, context.args[1])
         except ValueError as exc:
@@ -258,7 +259,7 @@ def configured_app(store, send_practice=None, refresh_group=None):
         group = bool(chat and chat.type in ("group", "supergroup"))
         if group:
             if (not actor or actor.is_bot or not store.group_allowed(context.bot.id, user, chat.id)
-                    or not await private_group(context.bot, chat.id)):
+                    or not await private_group(context.bot, chat.id, store, user)):
                 return
         elif not allowed(update, user):
             return

@@ -42,6 +42,10 @@ class Store:
               choice INTEGER CHECK(choice IN (1,2)), UNIQUE(bot,user,digest));
             CREATE TABLE IF NOT EXISTS practice_groups (
               bot INTEGER, owner INTEGER, chat INTEGER CHECK(chat < 0), PRIMARY KEY(bot,owner,chat));
+            CREATE TABLE IF NOT EXISTS linked_group_exception (
+              bot INTEGER NOT NULL, owner INTEGER NOT NULL, chat INTEGER NOT NULL,
+              channel INTEGER NOT NULL CHECK(channel < 0 AND channel != chat), PRIMARY KEY(bot,owner),
+              FOREIGN KEY(bot,owner,chat) REFERENCES practice_groups(bot,owner,chat) ON DELETE CASCADE);
             CREATE TABLE IF NOT EXISTS practice_group_posts (
               bot INTEGER, chat INTEGER, game TEXT, photo INTEGER NOT NULL REFERENCES practice_photos,
               message INTEGER, PRIMARY KEY(bot,chat,game));
@@ -183,6 +187,20 @@ class Store:
     def group_allowed(self, bot, owner, chat):
         return self.db.execute("SELECT 1 FROM practice_groups WHERE bot=? AND owner=? AND chat=?",
                                (bot, owner, chat)).fetchone() is not None
+
+    def pinned_channel(self, bot, owner, chat):
+        row = self.db.execute("SELECT channel FROM linked_group_exception WHERE bot=? AND owner=? AND chat=?",
+                              (bot, owner, chat)).fetchone()
+        return row["channel"] if row else None
+
+    def authorize_linked_group(self, bot, owner, chat, channel):
+        """Called locally after the operator verifies the approved group and its current link."""
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO practice_groups VALUES (?,?,?)", (bot, owner, chat))
+            self.db.execute("""INSERT INTO linked_group_exception VALUES (?,?,?,?)
+                               ON CONFLICT(bot,owner) DO NOTHING""", (bot, owner, chat, channel))
+            if self.pinned_channel(bot, owner, chat) != channel:
+                raise ValueError("A different group/channel pair is pinned; revoke it before authorizing another.")
 
     def reserve_group_post(self, bot, owner, source_message, chat, game):
         if not re.fullmatch(r"(nba|nfl):[0-9]+", game):
