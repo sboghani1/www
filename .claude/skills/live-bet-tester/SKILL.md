@@ -33,3 +33,7 @@ service as part of a preview.
    scoped to each person, game and chat. Keep group keyboards blind:
    only current voters may open names and totals in the private results
    view for that game and group. Do not publish a roster in the group.
+   Native Telegram polls are separate: an approved group poll must have a
+   confirmed receipt. Use `native_current_votes` for its observed current
+   picks, `native_poll_events` for the changes, and keep manual screenshot
+   results separate from both native events and button ballots.

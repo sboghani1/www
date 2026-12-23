@@ -53,9 +53,34 @@ class Store:
               bot INTEGER, game TEXT, chat INTEGER, user INTEGER, photo INTEGER NOT NULL REFERENCES practice_photos,
               choice INTEGER NOT NULL CHECK(choice IN (1,2)), picked_at TEXT,
               PRIMARY KEY(bot,game,chat,user));
+            CREATE TABLE IF NOT EXISTS native_practice_polls (
+              bot INTEGER NOT NULL, chat INTEGER NOT NULL, game TEXT NOT NULL,
+              digest TEXT NOT NULL, poll_id TEXT, message INTEGER, PRIMARY KEY(bot,chat,game));
+            CREATE UNIQUE INDEX IF NOT EXISTS native_poll_identity ON native_practice_polls(bot,poll_id);
+            CREATE TABLE IF NOT EXISTS native_poll_events (
+              id INTEGER PRIMARY KEY, bot INTEGER NOT NULL, poll_id TEXT NOT NULL, update_id INTEGER NOT NULL,
+              voter_type TEXT NOT NULL CHECK(voter_type IN ('user','chat')), voter_id INTEGER NOT NULL,
+              display_name TEXT NOT NULL, option_id INTEGER CHECK(option_id IN (0,1)),
+              received_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(bot,poll_id,update_id),
+              FOREIGN KEY(bot,poll_id) REFERENCES native_practice_polls(bot,poll_id));
+            CREATE INDEX IF NOT EXISTS native_events_by_voter
+              ON native_poll_events(bot,poll_id,voter_type,voter_id,id);
+            CREATE VIEW IF NOT EXISTS native_current_votes AS
+              SELECT p.chat,p.game,e.* FROM native_poll_events e
+              JOIN native_practice_polls p ON p.bot=e.bot AND p.poll_id=e.poll_id
+              WHERE e.option_id IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM native_poll_events later WHERE later.bot=e.bot AND later.poll_id=e.poll_id
+                AND later.voter_type=e.voter_type AND later.voter_id=e.voter_id AND later.id>e.id);
+            CREATE TABLE IF NOT EXISTS native_reported_votes (
+              bot INTEGER NOT NULL, poll_id TEXT NOT NULL, shown_name TEXT NOT NULL,
+              attributed_name TEXT NOT NULL, option_id INTEGER NOT NULL CHECK(option_id IN (0,1)),
+              displayed_time TEXT, source TEXT NOT NULL, recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              PRIMARY KEY(bot,poll_id,shown_name), FOREIGN KEY(bot,poll_id) REFERENCES native_practice_polls(bot,poll_id));
         """)
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
+            if "options" not in {r["name"] for r in self.db.execute("PRAGMA table_info(native_practice_polls)")}:
+                self.db.execute("ALTER TABLE native_practice_polls ADD COLUMN options TEXT")
             if "display_name" not in {r["name"] for r in self.db.execute("PRAGMA table_info(practice_ballots)")}:
                 self.db.execute("ALTER TABLE practice_ballots ADD COLUMN display_name TEXT")
             if "game" not in {r["name"] for r in self.db.execute("PRAGMA table_info(practice_photos)")}:
@@ -176,6 +201,47 @@ class Store:
     def confirm_photo(self, card, message):
         with self.db:
             self.db.execute("UPDATE practice_photos SET message=? WHERE id=?", (message, card))
+
+    def reserve_native_poll(self, bot, owner, chat, game, digest, options):
+        if not re.fullmatch(r"(nba|nfl):[0-9]+", game):
+            raise ValueError("Expected an NBA/NFL ESPN game key.")
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if not self.group_allowed(bot, owner, chat):
+                raise ValueError("Group is not authorized.")
+            added = self.db.execute("""INSERT INTO native_practice_polls(bot,chat,game,digest,options)
+                VALUES (?,?,?,?,?) ON CONFLICT(bot,chat,game) DO NOTHING""",
+                                    (bot, chat, game, digest, json.dumps(options))).rowcount
+            if not added:
+                raise ValueError("Native poll already attempted for this game in this group; not resending.")
+
+    def confirm_native_poll(self, bot, chat, game, message, poll_id):
+        with self.db:
+            changed = self.db.execute("""UPDATE native_practice_polls SET message=?,poll_id=?
+                WHERE bot=? AND chat=? AND game=? AND poll_id IS NULL AND message IS NULL""",
+                                      (message, poll_id, bot, chat, game)).rowcount
+            if not changed:
+                raise ValueError("No pending native poll receipt; check the chat, do not resend.")
+
+    def native_poll_chat(self, bot, owner, poll_id):
+        row = self.db.execute("""SELECT p.chat FROM native_practice_polls p
+            JOIN practice_groups g ON g.bot=p.bot AND g.chat=p.chat
+            WHERE p.bot=? AND p.poll_id=? AND g.owner=? AND p.message IS NOT NULL""",
+                              (bot, poll_id, owner)).fetchone()
+        return row["chat"] if row else None
+
+    def record_poll_answer(self, bot, owner, poll_id, update_id, voter_type, voter_id, name, option_ids):
+        if len(option_ids) > 1 or any(i not in (0, 1) for i in option_ids):
+            raise ValueError("Expected a single answer or a retraction on a two-option practice poll.")
+        with self.db:
+            self.db.execute("""INSERT INTO native_poll_events
+                (bot,poll_id,update_id,voter_type,voter_id,display_name,option_id)
+                SELECT p.bot,p.poll_id,?,?,?,?,? FROM native_practice_polls p
+                JOIN practice_groups g ON g.bot=p.bot AND g.chat=p.chat
+                WHERE p.bot=? AND p.poll_id=? AND g.owner=? AND p.message IS NOT NULL
+                ON CONFLICT(bot,poll_id,update_id) DO NOTHING""",
+                            (update_id, voter_type, voter_id, name, option_ids[0] if option_ids else None,
+                             bot, poll_id, owner))
 
     def set_group(self, bot, owner, chat, *, enabled):
         with self.db:

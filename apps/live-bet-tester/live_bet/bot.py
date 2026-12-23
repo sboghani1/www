@@ -8,15 +8,17 @@ import time
 from pathlib import Path
 from urllib.error import URLError
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, InputFile, InputMediaPhoto
 from telegram.error import BadRequest, TelegramError
-from telegram.ext import Application, CallbackQueryHandler, CommandHandler
+from telegram.ext import Application, CallbackQueryHandler, CommandHandler, PollAnswerHandler
 from telegram.helpers import create_deep_linked_url
 
 from .card import png, prompt
 from .espn import halftime
 from .keychain import configured_token
 from .watch import load_summary
+
+ALLOWED_UPDATES = ["message", "callback_query", "poll_answer"]
 
 
 def allowed(update, user):
@@ -62,6 +64,36 @@ async def send_photo_once(store, bot, user, path, caption, first, second):
                                reply_markup=photo_keyboard(card, options))
     store.confirm_photo(card, msg.message_id)
     print(f"Practice photo delivered (message {msg.message_id}).", flush=True)
+
+
+async def send_native_poll(store, target, game, image, question, description, first, second):
+    """One explicit approved send; the existing long poller handles subsequent answers."""
+    owner = int(os.environ["LIVE_BET_USER_ID"])
+    expected = os.environ["LIVE_BET_BOT_USERNAME"].strip().lstrip("@").lower()
+    if not (0 < len(question.strip()) <= 300 and 0 < len(description.strip()) <= 1024
+            and all(0 < len(v.strip()) <= 100 for v in (first, second)) and first.strip() != second.strip()):
+        raise ValueError("Expected a question, description and two distinct Telegram poll options.")
+    data = Path(image).read_bytes()
+    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("Expected a PNG practice card.")
+    async with Bot(configured_token(expected)) as bot:
+        if bot.username.lower() != expected or not store.group_allowed(bot.id, owner, target):
+            raise ValueError("Dedicated bot or authorized group mismatch; nothing sent.")
+        if not await private_group(bot, target, store, owner):
+            raise ValueError("Group no longer eligible; nothing sent.")
+        options = [first, second]
+        store.reserve_native_poll(bot.id, owner, target, game, hashlib.sha256(data).hexdigest(), options)
+        msg = await bot.send_poll(chat_id=target, question=question, options=options, description=description,
+                                  media=InputMediaPhoto(InputFile(data, filename="halftime.png", attach=True)),
+                                  type="regular", is_anonymous=False, allows_multiple_answers=False,
+                                  allows_revoting=True, allow_adding_options=False, shuffle_options=False,
+                                  protect_content=True)
+        poll = msg.poll
+        if (msg.chat.id != target or not poll or poll.is_anonymous or poll.allows_multiple_answers
+                or not poll.allows_revoting or poll.media is None or [o.text for o in poll.options] != options):
+            raise ValueError("Unexpected native poll receipt; check the chat, do not resend.")
+        store.confirm_native_poll(bot.id, target, game, msg.message_id, poll.id)
+        print(f"Native poll delivered and registered (message {msg.message_id}).")
 
 
 async def edit_photo_keyboard(edit, markup, **kwargs):
@@ -297,10 +329,26 @@ def configured_app(store, send_practice=None, refresh_group=None):
         await update.callback_query.answer("Only members who voted on this card can open names and counts "
                                            "in their bot DM. Undo removes your entry.", show_alert=True)
 
+    async def poll_answer(update, context):
+        answer = update.poll_answer
+        chat = store.native_poll_chat(context.bot.id, user, answer.poll_id)
+        if chat is None or not await private_group(context.bot, chat, store, user):
+            return
+        if answer.voter_chat is not None:
+            kind, actor_id, name = "chat", answer.voter_chat.id, answer.voter_chat.title or ""
+        elif answer.user is not None:
+            kind, actor_id, name = "user", answer.user.id, answer.user.full_name
+        else:
+            logging.warning("Ignoring native poll answer without a voter identity.")
+            return
+        store.record_poll_answer(context.bot.id, user, answer.poll_id, update.update_id,
+                                 kind, actor_id, name, answer.option_ids)
+
+    app.add_handler(PollAnswerHandler(poll_answer))
     app.add_handler(CallbackQueryHandler(photo_callback, pattern=r"^(?:photo|vote):[1-9]\d*:(?:1|2|undo)$"))
     app.add_handler(CallbackQueryHandler(privacy_info, pattern="^pickprivacy$"))
     return app
 
 
 def run(store, send_practice=None, refresh_group=None):
-    configured_app(store, send_practice, refresh_group).run_polling(allowed_updates=["message", "callback_query"])
+    configured_app(store, send_practice, refresh_group).run_polling(allowed_updates=ALLOWED_UPDATES)

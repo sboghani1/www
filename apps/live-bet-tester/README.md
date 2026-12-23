@@ -213,6 +213,30 @@ a history of every tap. `/results` is still for
 the graded DM flow, not these ungraded group polls. Each game is sent at
 most once per group, including uncertain attempts.
 
+### Native Telegram polls and raw answers
+
+With the regular bot running, use `live-bet-tester send-poll CHAT_ID SPORT:EVENT_ID
+PNG QUESTION DESCRIPTION OPTION_1 OPTION_2` only after approval of the exact
+group, image and text. Quote each text argument. This sends a **non-anonymous,
+single-choice** poll with a photo and revoting enabled; it never launches another
+poller. Disclose visible votes and local tracking in the approved description.
+It reserves the send before calling Telegram. Never retry uncertain delivery.
+
+The bot subscribes to `poll_answer` and records changes for confirmed poll
+receipts in authorized groups. `native_poll_events` stores Telegram update IDs,
+the responding **user or chat** ID and display name, the zero-based selected
+option (`NULL` for a retraction), and UTC receipt time, not an invented cast
+time. `native_current_votes` returns only the latest active choice per identity
+and poll, with its originating group and game. Join `native_practice_polls` for
+the exact option labels (`options` JSON in sending order). A vote on behalf of
+a chat is attributed to the chat, never guessed to be an individual. No native
+answers are mixed with the older button ballots.
+
+Turning on tracking does not backfill earlier votes. Historical owner-supplied
+screenshots and corrections may be recorded separately in `native_reported_votes`
+with their provenance and displayed times; they do **not** supply Telegram voter
+IDs and must not be added to the live tally. None of these records belong in Git.
+
 ## Data and grading
 
 - The prompt receives only quarter-one/two scores, names and first-half

@@ -45,6 +45,14 @@ def parser():
         if cmd == "preview":
             s.add_argument("--out", type=Path, required=True)
     sub.add_parser("settle", help="Refresh unsettled games from ESPN")
+    poll = sub.add_parser("send-poll", help="Send one explicitly approved, tracked native group poll")
+    poll.add_argument("chat", type=int)
+    poll.add_argument("game", help="ESPN game key, e.g. nba:401910171")
+    poll.add_argument("image", type=Path)
+    poll.add_argument("question")
+    poll.add_argument("description")
+    poll.add_argument("first", help="Option 1")
+    poll.add_argument("second", help="Option 2")
     keychain = sub.add_parser("keychain-setup", help="Enroll the bot token once in macOS login Keychain")
     keychain.add_argument("username")
     keychain.add_argument("--replace", action="store_true", help="Explicitly replace a rotated token")
@@ -113,6 +121,10 @@ def execute(a):
         from .bot import run
         target = a.refresh_group_card
         run(store, a.send_practice, (int(target[0]), target[1]) if target else None)
+    elif a.cmd == "send-poll":
+        import asyncio
+        from .bot import send_native_poll
+        asyncio.run(send_native_poll(store, a.chat, a.game, a.image, a.question, a.description, a.first, a.second))
     elif a.cmd == "settle":
         for sport, event in store.unsettled():
             if settle(store, sport, event, load_summary(sport, event)):
