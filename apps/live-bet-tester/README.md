@@ -316,10 +316,14 @@ All steps run as root with
   checked with Telegram `getMe`; never on the command line.
 - `--import-state`: a tar.gz on stdin with `live-bet.sqlite3` (made with
   `sqlite3 DB ".backup FILE"` after the old poller stopped) and optionally
-  `first-half-cache/`. Refused while the bot runs; it checks integrity, prints
-  row counts and moves existing state aside.
-- `--start`: enable and start; if Telegram reports another poller within 30
-  seconds, it stops and disables the bot again.
+  `first-half-cache/`. Refused unless the service manager confirms the bot is
+  stopped. It checks integrity, prints row counts (including both linked-group
+  authorization and picker target), and moves existing state aside.
+- `--start`: enable and start a stopped bot. After 30 seconds, inspect this
+  invocation's journal. If it reports another poller, its journal can't be
+  read, or this invocation didn't stay up, stop and disable the unit. This is
+  a startup check, not continuous conflict monitoring. After successful
+  cutover, systemd retries failures every 15 seconds without a boot-time cap.
 
 ## Data and grading
 

@@ -67,6 +67,18 @@ service_active() {
     systemctl is-active --quiet "$unit"
 }
 
+require_stopped() {
+    local state
+    state="$(systemctl show "$unit" --property=ActiveState --value)" || {
+        echo "Cannot verify that the bot is stopped. Nothing changed." >&2
+        return 1
+    }
+    case "$state" in
+        inactive|failed) ;;
+        *) echo "The bot is running or not confirmed stopped. Nothing changed." >&2; return 1 ;;
+    esac
+}
+
 configure() {
     local username="${1#@}" user_id="${2:-}" token=""
     username="${username,,}"
@@ -102,18 +114,12 @@ configure() {
     echo "Verified @$username and saved $env_file (root-only). No token was printed."
 }
 
-import_state() {
-    if service_active; then
-        echo "The bot is running; stop it before importing state. Nothing changed." >&2
-        exit 1
-    fi
+import_state() (
+    require_stopped
     mkdir -p "$(dirname "$state_dir")"
     install -d -m 0700 -o "$owner" -g "$owner_group" "$state_dir"
-    local incoming
     incoming="$(mktemp -d "$state_dir/.import.XXXXXX")"
-    # Expanded now: the local variable is gone by the time the EXIT trap runs.
-    # shellcheck disable=SC2064
-    trap "rm -rf -- '$incoming'" EXIT
+    trap 'rm -rf -- "$incoming"' EXIT
     # The script reads from fd 3 so the archive on stdin reaches Python.
     "$python_binary" /dev/fd/3 "$incoming" 3<<'PY'
 import sqlite3
@@ -129,13 +135,16 @@ with tarfile.open(fileobj=sys.stdin.buffer, mode="r|gz") as archive:
         if name in ("", ".") and member.isdir():
             continue
         top = name.split("/", 1)[0]
-        if top not in allowed or (name == "live-bet.sqlite3" and not member.isfile()):
+        if (top not in allowed or not (member.isfile() or member.isdir())
+                or ".." in Path(name).parts
+                or (top == "live-bet.sqlite3" and (name != top or not member.isfile()))
+                or (name == "first-half-cache" and not member.isdir())):
             sys.exit(f"Unexpected entry in the archive: {member.name}. Nothing changed.")
         archive.extract(member, target, filter="data")
 db = target / "live-bet.sqlite3"
 if not db.is_file():
     sys.exit("The archive has no live-bet.sqlite3. Nothing changed.")
-con = sqlite3.connect(f"file:{db}?immutable=1", uri=True)
+con = sqlite3.connect(db.resolve().as_uri() + "?immutable=1", uri=True)
 if con.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
     sys.exit("live-bet.sqlite3 failed its integrity check. Nothing changed.")
 tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -147,7 +156,7 @@ cache = target / "first-half-cache"
 print(f"  first-half-cache files: {sum(1 for p in cache.rglob('*') if p.is_file()) if cache.is_dir() else 0}")
 PY
     local stamp
-    stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+    stamp="$(date -u +%Y%m%dT%H%M%SZ)-${incoming##*.}"
     for old in "$db" "$db-wal" "$db-shm" "$db-journal" "$state_dir/first-half-cache"; do
         if [[ -e "$old" ]]; then
             mv "$old" "$old.before-import-$stamp"
@@ -161,6 +170,13 @@ PY
         mv "$incoming/first-half-cache" "$state_dir/first-half-cache"
     fi
     echo "Imported state into $state_dir. The bot is still stopped."
+)
+
+back_out_start() {
+    echo "$1" >&2
+    systemctl disable --now "$unit"
+    echo "Stopped and disabled the bot here." >&2
+    exit 1
 }
 
 start() {
@@ -178,30 +194,27 @@ start() {
         echo "No installed release; run this script without options first. Not started." >&2
         exit 1
     fi
-    local actual expected since log
+    require_stopped
+    local actual expected invocation current log
     expected="$(env_value LIVE_BET_BOT_USERNAME)"
     actual="$(env_value LIVE_BET_BOT_TOKEN | telegram_username)"
     if [[ "${actual,,}" != "${expected,,}" ]]; then
         echo "The saved token belongs to @$actual, not @$expected. Not started." >&2
         exit 1
     fi
-    since="$(date '+%Y-%m-%d %H:%M:%S')"
-    systemctl enable --now "$unit"
+    systemctl enable --now "$unit" || back_out_start "Could not enable and start the bot."
+    invocation="$(systemctl show "$unit" --property=InvocationID --value)" &&
+        [[ "$invocation" =~ ^[0-9a-f]{32}$ ]] || back_out_start "Cannot identify this bot startup."
     sleep "${LIVE_BET_START_WAIT:-30}"
-    # Read the whole log first: under pipefail, "journalctl | grep -q" fails
-    # when grep stops reading early, i.e. exactly when a conflict was found.
-    log="$(journalctl -u "$unit" --since "$since" --no-pager -o cat)"
+    # Scope to this invocation, not the previous startup in the same second.
+    # Consume the complete journal before searching (no early-reader SIGPIPE).
+    log="$(journalctl -b -u "$unit" "_SYSTEMD_INVOCATION_ID=$invocation" --no-pager -o cat)" ||
+        back_out_start "Cannot read the startup journal; poller ownership is unverified."
     if grep -qi 'conflict' <<<"$log"; then
-        systemctl disable --now "$unit"
-        echo "Telegram says another copy is polling this token (is the laptop bot still running?)." >&2
-        echo "Stopped and disabled the bot here." >&2
-        exit 1
+        back_out_start "Telegram says another copy is polling this token (is the laptop bot still running?)."
     fi
-    if ! service_active; then
-        tail -n 20 <<<"$log" >&2
-        echo "The bot did not stay up." >&2
-        exit 1
-    fi
+    current="$(systemctl show "$unit" --property=InvocationID --value)" &&
+        [[ "$current" == "$invocation" ]] && service_active || back_out_start "The bot did not stay up."
     echo "Started @$expected on $(readlink -f "$install_root/current")."
 }
 
