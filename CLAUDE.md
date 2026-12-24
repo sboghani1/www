@@ -125,3 +125,23 @@ Install or update it through a transient unit:
 systemd-run --unit=pell-bot-install-$(date +%s) --collect --wait --pipe \
   /bin/bash /home/receptionist/repos/www/apps/pell-bot/deploy/install-pell-bot
 ```
+
+## Live bet tester
+
+`@live_bet_tester_bot` lives in `apps/live-bet-tester`: on-demand NBA/NFL
+first-half cards and halftime spread polls for a private group (see its
+README). On the server it runs as `live-bet-tester.service` with a root-only
+env file; only one poller may use its token at a time.
+
+Run its tests before committing:
+
+```bash
+cd apps/live-bet-tester && python -m pytest
+```
+
+Install or update it through a transient unit (a stopped bot stays stopped):
+
+```bash
+systemd-run --unit=live-bet-tester-install-$(date +%s) --collect --wait --pipe \
+  /bin/bash /home/receptionist/repos/www/apps/live-bet-tester/deploy/install-live-bet-tester
+```

@@ -1,0 +1,54 @@
+[Unit]
+Description=Live bet tester Telegram bot (@live_bet_tester_bot halftime cards and polls)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+# Same account as Pell and Bell so the agent can read and back up the database.
+User=receptionist-agent
+Group=receptionist-agent
+WorkingDirectory=/var/lib/live-bet-tester
+Environment=PATH=/opt/live-bet-tester/current/.venv/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PYTHONDONTWRITEBYTECODE=1
+# first-half-cache/ sits beside the database.
+Environment=LIVE_BET_DB=/var/lib/live-bet-tester/live-bet.sqlite3
+# Root-only: LIVE_BET_BOT_TOKEN, LIVE_BET_BOT_USERNAME, LIVE_BET_USER_ID.
+EnvironmentFile=/etc/live-bet-tester/env
+StateDirectory=live-bet-tester
+StateDirectoryMode=0700
+ExecStart=/opt/live-bet-tester/current/.venv/bin/live-bet-tester bot
+Restart=on-failure
+RestartSec=15
+TimeoutStopSec=30
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/live-bet-tester
+NoNewPrivileges=true
+ProtectClock=true
+ProtectControlGroups=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+MemoryAccounting=true
+MemoryHigh=400M
+MemoryMax=600M
+TasksMax=64
+UMask=0077
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

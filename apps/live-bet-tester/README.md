@@ -293,6 +293,34 @@ screenshots and corrections may be recorded separately in `native_reported_votes
 with their provenance and displayed times; they do **not** supply Telegram voter
 IDs and must not be added to the live tally. None of these records belong in Git.
 
+## Running on the server
+
+`deploy/` runs the `bot` poller as the systemd unit `live-bet-tester.service`
+(user `receptionist-agent`, state in `/var/lib/live-bet-tester`, database
+`live-bet.sqlite3` with `first-half-cache/` beside it). Linux has no Keychain:
+the token, bot username and owner ID live in the root-only
+`/etc/live-bet-tester/env`. Only one poller may use the token at a time, so
+stop any other copy before starting this one.
+
+ESPN can refuse `site.api.espn.com` to a server (HTTP 403) while
+`site.web.api.espn.com` serves the same JSON; `espn()` falls back to the
+mirror on a 403 and retries the main host after ten minutes.
+
+All steps run as root with
+`/bin/bash apps/live-bet-tester/deploy/install-live-bet-tester` from the
+`www` checkout:
+
+- no option: build and test a release, install the unit. A stopped bot stays
+  stopped; a running bot is restarted onto the new release.
+- `--configure BOT_USERNAME USER_ID`: token from stdin or a hidden prompt,
+  checked with Telegram `getMe`; never on the command line.
+- `--import-state`: a tar.gz on stdin with `live-bet.sqlite3` (made with
+  `sqlite3 DB ".backup FILE"` after the old poller stopped) and optionally
+  `first-half-cache/`. Refused while the bot runs; it checks integrity, prints
+  row counts and moves existing state aside.
+- `--start`: enable and start; if Telegram reports another poller within 30
+  seconds, it stops and disables the bot again.
+
 ## Data and grading
 
 - The prompt receives only quarter-one/two scores, names and first-half

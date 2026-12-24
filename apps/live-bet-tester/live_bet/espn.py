@@ -4,6 +4,7 @@ from __future__ import annotations
 import gzip
 import json
 import logging
+import time
 from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -34,8 +35,26 @@ def get_json(url, **params):
     return json.loads(data)
 
 
+# ESPN's edge can refuse one API host to a server (HTTP 403) while its mirror
+# serves the same JSON. A refused host is skipped for MIRROR_MEMO_S, then retried.
+PRIMARY_HOST, MIRROR_HOST = "site.api.espn.com", "site.web.api.espn.com"
+MIRROR_MEMO_S = 600.0
+_primary_refused_at = None
+
+
 def espn(sport, endpoint, **params):
-    return get_json(f"https://site.api.espn.com/apis/site/v2/sports/{SPORTS[sport]}/{endpoint}", **params)
+    global _primary_refused_at
+    path = f"/apis/site/v2/sports/{SPORTS[sport]}/{endpoint}"
+    if _primary_refused_at is None or time.monotonic() - _primary_refused_at >= MIRROR_MEMO_S:
+        try:
+            data = get_json(f"https://{PRIMARY_HOST}{path}", **params)
+            _primary_refused_at = None
+            return data
+        except HTTPError as exc:
+            if exc.code != 403:
+                raise
+            _primary_refused_at = time.monotonic()
+    return get_json(f"https://{MIRROR_HOST}{path}", **params)
 
 
 def halftime(status):
