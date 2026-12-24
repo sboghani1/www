@@ -2,8 +2,7 @@
 Description=Live bet tester Telegram bot (@live_bet_tester_bot halftime cards and polls)
 After=network-online.target
 Wants=network-online.target
-StartLimitIntervalSec=600
-StartLimitBurst=5
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple

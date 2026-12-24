@@ -1,0 +1,135 @@
+"""Runs the real deploy/install-live-bet-tester under LIVE_BET_TEST_ROOT."""
+import io
+import os
+import sqlite3
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+import pytest
+
+from live_bet.store import Store
+
+SCRIPT = Path(__file__).resolve().parents[1] / "deploy" / "install-live-bet-tester"
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="bash installer")
+
+
+def archive(tmp_path, *, rows=1, extra=None):
+    """A tar.gz like the laptop sends: an sqlite3 .backup copy and the cache."""
+    src = tmp_path / f"src-{rows}"
+    src.mkdir()
+    store = Store(src / "live.sqlite3")
+    for n in range(rows):
+        store.set_group(3, 7, -20 - n, enabled=True)
+    backup = sqlite3.connect(src / "live-bet.sqlite3")
+    store.db.backup(backup)
+    backup.close()
+    store.db.close()
+    (src / "first-half-cache").mkdir()
+    (src / "first-half-cache" / "nba-1-half.json").write_text("{}")
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w:gz") as tar:
+        tar.add(src / "live-bet.sqlite3", "live-bet.sqlite3")
+        tar.add(src / "first-half-cache", "first-half-cache")
+        if extra:
+            extra(tar)
+    return out.getvalue()
+
+
+def run(root, *args, stdin=b"", env=None):
+    return subprocess.run(
+        ["bash", str(SCRIPT), *args], input=stdin, capture_output=True, timeout=60,
+        env={**os.environ, "LIVE_BET_TEST_ROOT": str(root), "LIVE_BET_PYTHON": sys.executable, **(env or {})},
+    )
+
+
+def state(root):
+    return root / "var/lib/live-bet-tester"
+
+
+def test_import_state_installs_archive_then_moves_old_state_aside(tmp_path):
+    root = tmp_path / "root"
+    first = run(root, "--import-state", stdin=archive(tmp_path, rows=1))
+    assert first.returncode == 0, first.stderr.decode()
+    out = first.stdout.decode()
+    assert "practice_groups: 1" in out and "linked_group_exception: 0" in out
+    assert "picker_poll_target: 0" in out and "first-half-cache files: 1" in out
+    db = state(root) / "live-bet.sqlite3"
+    assert sqlite3.connect(db).execute("SELECT count(*) FROM practice_groups").fetchone() == (1,)
+    assert (state(root) / "first-half-cache" / "nba-1-half.json").read_text() == "{}"
+
+    second = run(root, "--import-state", stdin=archive(tmp_path, rows=2))
+    assert second.returncode == 0, second.stderr.decode()
+    assert sqlite3.connect(db).execute("SELECT count(*) FROM practice_groups").fetchone() == (2,)
+    names = sorted(p.name for p in state(root).iterdir())
+    assert len([n for n in names if n.startswith("live-bet.sqlite3.before-import-")]) == 1
+    assert len([n for n in names if n.startswith("first-half-cache.before-import-")]) == 1
+    assert not [n for n in names if n.startswith(".import")]
+
+
+def test_import_state_refuses_unexpected_entries_and_changes_nothing(tmp_path):
+    root = tmp_path / "root"
+    assert run(root, "--import-state", stdin=archive(tmp_path)).returncode == 0
+    before = sorted(p.name for p in state(root).iterdir())
+
+    def symlink(tar):
+        link = tarfile.TarInfo("evil")
+        link.type, link.linkname = tarfile.SYMTYPE, "/etc/passwd"
+        tar.addfile(link)
+
+    bad = run(root, "--import-state", stdin=archive(tmp_path, rows=2, extra=symlink))
+    assert bad.returncode != 0 and b"Unexpected entry" in bad.stderr
+    assert sorted(p.name for p in state(root).iterdir()) == before
+    garbage = run(root, "--import-state", stdin=b"not a tar.gz")
+    assert garbage.returncode != 0
+    assert sorted(p.name for p in state(root).iterdir()) == before
+
+
+def fake_host(tmp_path, journal):
+    """systemctl/journalctl stand-ins, and a Python whose -c getMe check answers offline."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "systemctl.log"
+    (bin_dir / "systemctl").write_text(f'#!/bin/bash\necho "$*" >> {calls}\nexit 0\n')
+    (bin_dir / "journalctl").write_text(f"#!/bin/bash\ncat {journal}\n")
+    (bin_dir / "python").write_text(
+        f'#!/bin/bash\nif [[ "$1" == -c ]]; then cat >/dev/null; echo live_bet_tester_bot; exit 0; fi\n'
+        f'exec {sys.executable} "$@"\n')
+    for name in ("systemctl", "journalctl", "python"):
+        (bin_dir / name).chmod(0o755)
+    return bin_dir, calls
+
+
+@pytest.mark.parametrize("conflict", [True, False])
+def test_start_backs_out_when_telegram_reports_another_poller(tmp_path, conflict):
+    root = tmp_path / "root"
+    assert run(root, "--import-state", stdin=archive(tmp_path)).returncode == 0
+    cfg = root / "etc/live-bet-tester"
+    cfg.mkdir(parents=True)
+    (cfg / "env").write_text("LIVE_BET_BOT_TOKEN=1:x\nLIVE_BET_BOT_USERNAME=live_bet_tester_bot\n"
+                             "LIVE_BET_USER_ID=7\n")
+    exe = root / "opt/live-bet-tester/current/.venv/bin/live-bet-tester"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("#!/bin/sh\n")
+    exe.chmod(0o755)
+    journal = tmp_path / "journal.txt"
+    # A long log with the conflict early: grep -q stops reading before the end.
+    lines = ["telegram.error.Conflict: terminated by other getUpdates request"] if conflict else []
+    journal.write_text("\n".join(lines + [f"line {n}" for n in range(200000)]) + "\n")
+    bin_dir, calls = fake_host(tmp_path, journal)
+    result = run(root, "--start", env={"PATH": f"{bin_dir}:{os.environ['PATH']}",
+                                       "LIVE_BET_PYTHON": str(bin_dir / "python"), "LIVE_BET_START_WAIT": "0"})
+    sent = calls.read_text().splitlines()
+    assert sent[0] == "enable --now live-bet-tester.service"
+    if conflict:
+        assert result.returncode == 1 and b"another copy" in result.stderr
+        assert "disable --now live-bet-tester.service" in sent
+    else:
+        assert result.returncode == 0, result.stderr.decode()
+        assert not any(c.startswith("disable") for c in sent)
+
+
+def test_start_refuses_without_configuration(tmp_path):
+    result = run(tmp_path / "root", "--start")
+    assert result.returncode == 1 and b"run --configure first" in result.stderr

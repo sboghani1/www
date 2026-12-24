@@ -17,10 +17,14 @@
 #       another copy is polling the same token.
 #
 # The token is never accepted on the command line and never printed.
+#
+# Tests set LIVE_BET_TEST_ROOT to run as an ordinary user with every path under
+# that folder.
 set -euo pipefail
 umask 022
 
-if [[ "$EUID" -ne 0 ]]; then
+test_root="${LIVE_BET_TEST_ROOT:-}"
+if [[ -z "$test_root" && "$EUID" -ne 0 ]]; then
     echo "Run as root." >&2
     exit 1
 fi
@@ -28,11 +32,17 @@ fi
 python_binary="${LIVE_BET_PYTHON:-/usr/local/bin/python3.12}"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 app_dir="$(cd "$script_dir/.." && pwd)"
-install_root="/opt/live-bet-tester"
+install_root="$test_root/opt/live-bet-tester"
 releases="$install_root/releases"
-config_dir="/etc/live-bet-tester"
+config_dir="$test_root/etc/live-bet-tester"
 env_file="$config_dir/env"
-state_dir="/var/lib/live-bet-tester"
+state_dir="$test_root/var/lib/live-bet-tester"
+owner="receptionist-agent"
+owner_group="receptionist-agent"
+if [[ -n "$test_root" ]]; then
+    owner="$(id -un)"
+    owner_group="$(id -gn)"
+fi
 db="$state_dir/live-bet.sqlite3"
 unit="live-bet-tester.service"
 
@@ -81,7 +91,8 @@ configure() {
         echo "The token belongs to @$actual, not @$username. Nothing saved." >&2
         exit 1
     fi
-    install -d -m 0700 -o root -g root "$config_dir"
+    mkdir -p "$(dirname "$config_dir")"
+    install -d -m 0700 "$config_dir"
     local tmp
     tmp="$(mktemp "$config_dir/.env.XXXXXX")"
     printf 'LIVE_BET_BOT_TOKEN=%s\nLIVE_BET_BOT_USERNAME=%s\nLIVE_BET_USER_ID=%s\n' \
@@ -96,11 +107,15 @@ import_state() {
         echo "The bot is running; stop it before importing state. Nothing changed." >&2
         exit 1
     fi
-    install -d -m 0700 -o receptionist-agent -g receptionist-agent "$state_dir"
+    mkdir -p "$(dirname "$state_dir")"
+    install -d -m 0700 -o "$owner" -g "$owner_group" "$state_dir"
     local incoming
     incoming="$(mktemp -d "$state_dir/.import.XXXXXX")"
-    trap 'rm -rf "$incoming"' EXIT
-    "$python_binary" - "$incoming" <<'PY'
+    # Expanded now: the local variable is gone by the time the EXIT trap runs.
+    # shellcheck disable=SC2064
+    trap "rm -rf -- '$incoming'" EXIT
+    # The script reads from fd 3 so the archive on stdin reaches Python.
+    "$python_binary" /dev/fd/3 "$incoming" 3<<'PY'
 import sqlite3
 import sys
 import tarfile
@@ -124,8 +139,8 @@ con = sqlite3.connect(f"file:{db}?immutable=1", uri=True)
 if con.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
     sys.exit("live-bet.sqlite3 failed its integrity check. Nothing changed.")
 tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-for table in ("practice_groups", "picker_poll_target", "native_practice_polls", "native_poll_events",
-              "picks", "games"):
+for table in ("practice_groups", "linked_group_exception", "picker_poll_target", "native_practice_polls",
+              "native_poll_events", "picks", "games"):
     count = con.execute(f"SELECT count(*) FROM {table}").fetchone()[0] if table in tables else "missing"
     print(f"  {table}: {count}")
 cache = target / "first-half-cache"
@@ -139,7 +154,7 @@ PY
             echo "Moved existing $(basename "$old") aside (.before-import-$stamp)."
         fi
     done
-    chown -R receptionist-agent:receptionist-agent "$incoming"
+    chown -R "$owner:$owner_group" "$incoming"
     chmod -R go-rwx "$incoming"
     mv "$incoming/live-bet.sqlite3" "$db"
     if [[ -d "$incoming/first-half-cache" ]]; then
@@ -163,7 +178,7 @@ start() {
         echo "No installed release; run this script without options first. Not started." >&2
         exit 1
     fi
-    local actual expected since
+    local actual expected since log
     expected="$(env_value LIVE_BET_BOT_USERNAME)"
     actual="$(env_value LIVE_BET_BOT_TOKEN | telegram_username)"
     if [[ "${actual,,}" != "${expected,,}" ]]; then
@@ -172,15 +187,18 @@ start() {
     fi
     since="$(date '+%Y-%m-%d %H:%M:%S')"
     systemctl enable --now "$unit"
-    sleep 30
-    if journalctl -u "$unit" --since "$since" --no-pager -o cat | grep -qi 'conflict'; then
+    sleep "${LIVE_BET_START_WAIT:-30}"
+    # Read the whole log first: under pipefail, "journalctl | grep -q" fails
+    # when grep stops reading early, i.e. exactly when a conflict was found.
+    log="$(journalctl -u "$unit" --since "$since" --no-pager -o cat)"
+    if grep -qi 'conflict' <<<"$log"; then
         systemctl disable --now "$unit"
         echo "Telegram says another copy is polling this token (is the laptop bot still running?)." >&2
         echo "Stopped and disabled the bot here." >&2
         exit 1
     fi
     if ! service_active; then
-        journalctl -u "$unit" --since "$since" --no-pager -o cat | tail -n 20 >&2
+        tail -n 20 <<<"$log" >&2
         echo "The bot did not stay up." >&2
         exit 1
     fi
@@ -199,11 +217,15 @@ if [[ ! -x "$python_binary" ]]; then
     echo "Required Python 3.12 binary is unavailable: $python_binary" >&2
     exit 1
 fi
+if [[ -n "$test_root" ]]; then
+    echo "A release build is not available under LIVE_BET_TEST_ROOT." >&2
+    exit 2
+fi
 release="$releases/$(date -u +%Y%m%dT%H%M%SZ)-$$"
 id receptionist-agent >/dev/null
 install -d -m 0755 -o root -g root "$install_root" "$releases"
 install -d -m 0700 -o root -g root "$config_dir"
-install -d -m 0700 -o receptionist-agent -g receptionist-agent "$state_dir"
+install -d -m 0700 -o "$owner" -g "$owner_group" "$state_dir"
 
 cleanup() {
     rm -rf "$release"
