@@ -4,6 +4,8 @@ Personal monorepo for applications, plans, and experiments.
 
 ## Applications
 
+- [`apps/live-bet-tester`](apps/live-bet-tester/README.md) — private NBA/NFL
+  halftime practice cards with frozen live lines and spoiler-free replays.
 - [`apps/receptionist2`](apps/receptionist2/README.md) — private Telegram
   interface for coding agents running on a VPS: chats as forum topics, images,
   voice notes, tombstones, and automatic deployments.

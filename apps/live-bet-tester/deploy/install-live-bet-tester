@@ -1,0 +1,278 @@
+#!/bin/bash
+# Install or update the live bet tester bot (@live_bet_tester_bot). Run as root.
+#
+#   install-live-bet-tester
+#       Build a tested release under /opt/live-bet-tester and install the unit.
+#       A stopped bot stays stopped (first install: stopped and disabled); a
+#       running bot is restarted onto the new release.
+#   install-live-bet-tester --configure BOT_USERNAME USER_ID
+#       Read the bot token from stdin or a hidden prompt, check with Telegram
+#       that it belongs to BOT_USERNAME, and write the root-only env file.
+#   install-live-bet-tester --import-state
+#       Read a tar.gz on stdin holding live-bet.sqlite3 (an sqlite3 .backup
+#       copy) and optionally first-half-cache/, and install them as the bot's
+#       state. Refuses while the bot runs; existing state is moved aside.
+#   install-live-bet-tester --start
+#       Enable and start the bot, then stop it again if Telegram reports that
+#       another copy is polling the same token.
+#
+# The token is never accepted on the command line and never printed.
+#
+# Tests set LIVE_BET_TEST_ROOT to run as an ordinary user with every path under
+# that folder.
+set -euo pipefail
+umask 022
+
+test_root="${LIVE_BET_TEST_ROOT:-}"
+if [[ -z "$test_root" && "$EUID" -ne 0 ]]; then
+    echo "Run as root." >&2
+    exit 1
+fi
+
+python_binary="${LIVE_BET_PYTHON:-/usr/local/bin/python3.12}"
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+app_dir="$(cd "$script_dir/.." && pwd)"
+install_root="$test_root/opt/live-bet-tester"
+releases="$install_root/releases"
+config_dir="$test_root/etc/live-bet-tester"
+env_file="$config_dir/env"
+state_dir="$test_root/var/lib/live-bet-tester"
+owner="receptionist-agent"
+owner_group="receptionist-agent"
+if [[ -n "$test_root" ]]; then
+    owner="$(id -un)"
+    owner_group="$(id -gn)"
+fi
+db="$state_dir/live-bet.sqlite3"
+unit="live-bet-tester.service"
+
+# Prints the bot's username for the token on stdin, or fails without echoing it.
+telegram_username() {
+    "$python_binary" -c '
+import json, sys, urllib.request
+token = sys.stdin.read().strip()
+try:
+    with urllib.request.urlopen(f"https://api.telegram.org/bot{token}/getMe", timeout=20) as r:
+        print(json.load(r)["result"]["username"])
+except Exception as error:
+    sys.exit(f"Telegram getMe failed ({type(error).__name__}).")
+'
+}
+
+env_value() {
+    sed -n "s/^$1=//p" "$env_file" | tail -n 1
+}
+
+service_active() {
+    systemctl is-active --quiet "$unit"
+}
+
+require_stopped() {
+    local state
+    state="$(systemctl show "$unit" --property=ActiveState --value)" || {
+        echo "Cannot verify that the bot is stopped. Nothing changed." >&2
+        return 1
+    }
+    case "$state" in
+        inactive|failed) ;;
+        *) echo "The bot is running or not confirmed stopped. Nothing changed." >&2; return 1 ;;
+    esac
+}
+
+configure() {
+    local username="${1#@}" user_id="${2:-}" token=""
+    username="${username,,}"
+    if [[ ! "$username" =~ ^[a-z0-9_]{5,32}$ || ! "$user_id" =~ ^[1-9][0-9]*$ ]]; then
+        echo "Usage: --configure BOT_USERNAME USER_ID (positive private Telegram user ID)" >&2
+        exit 2
+    fi
+    if [[ -t 0 ]]; then
+        read -r -s -p "Bot token for @$username (hidden): " token
+        echo
+    else
+        IFS= read -r token || true
+    fi
+    token="${token//[$'\t\r\n ']/}"
+    if [[ ! "$token" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]]; then
+        echo "That is not a bot token. Nothing saved." >&2
+        exit 1
+    fi
+    local actual
+    actual="$(printf '%s' "$token" | telegram_username)"
+    if [[ "${actual,,}" != "$username" ]]; then
+        echo "The token belongs to @$actual, not @$username. Nothing saved." >&2
+        exit 1
+    fi
+    mkdir -p "$(dirname "$config_dir")"
+    install -d -m 0700 "$config_dir"
+    local tmp
+    tmp="$(mktemp "$config_dir/.env.XXXXXX")"
+    printf 'LIVE_BET_BOT_TOKEN=%s\nLIVE_BET_BOT_USERNAME=%s\nLIVE_BET_USER_ID=%s\n' \
+        "$token" "$username" "$user_id" > "$tmp"
+    chmod 0600 "$tmp"
+    mv -f "$tmp" "$env_file"
+    echo "Verified @$username and saved $env_file (root-only). No token was printed."
+}
+
+import_state() (
+    require_stopped
+    mkdir -p "$(dirname "$state_dir")"
+    install -d -m 0700 -o "$owner" -g "$owner_group" "$state_dir"
+    incoming="$(mktemp -d "$state_dir/.import.XXXXXX")"
+    trap 'rm -rf -- "$incoming"' EXIT
+    # The script reads from fd 3 so the archive on stdin reaches Python.
+    "$python_binary" /dev/fd/3 "$incoming" 3<<'PY'
+import sqlite3
+import sys
+import tarfile
+from pathlib import Path
+
+target = Path(sys.argv[1])
+allowed = ("live-bet.sqlite3", "first-half-cache")
+with tarfile.open(fileobj=sys.stdin.buffer, mode="r|gz") as archive:
+    for member in archive:
+        name = member.name.removeprefix("./")
+        if name in ("", ".") and member.isdir():
+            continue
+        top = name.split("/", 1)[0]
+        if (top not in allowed or not (member.isfile() or member.isdir())
+                or ".." in Path(name).parts
+                or (top == "live-bet.sqlite3" and (name != top or not member.isfile()))
+                or (name == "first-half-cache" and not member.isdir())):
+            sys.exit(f"Unexpected entry in the archive: {member.name}. Nothing changed.")
+        archive.extract(member, target, filter="data")
+db = target / "live-bet.sqlite3"
+if not db.is_file():
+    sys.exit("The archive has no live-bet.sqlite3. Nothing changed.")
+con = sqlite3.connect(db.resolve().as_uri() + "?immutable=1", uri=True)
+if con.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+    sys.exit("live-bet.sqlite3 failed its integrity check. Nothing changed.")
+tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+for table in ("practice_groups", "linked_group_exception", "picker_poll_target", "native_practice_polls",
+              "native_poll_events", "picks", "games"):
+    count = con.execute(f"SELECT count(*) FROM {table}").fetchone()[0] if table in tables else "missing"
+    print(f"  {table}: {count}")
+cache = target / "first-half-cache"
+print(f"  first-half-cache files: {sum(1 for p in cache.rglob('*') if p.is_file()) if cache.is_dir() else 0}")
+PY
+    local stamp
+    stamp="$(date -u +%Y%m%dT%H%M%SZ)-${incoming##*.}"
+    for old in "$db" "$db-wal" "$db-shm" "$db-journal" "$state_dir/first-half-cache"; do
+        if [[ -e "$old" ]]; then
+            mv "$old" "$old.before-import-$stamp"
+            echo "Moved existing $(basename "$old") aside (.before-import-$stamp)."
+        fi
+    done
+    chown -R "$owner:$owner_group" "$incoming"
+    chmod -R go-rwx "$incoming"
+    mv "$incoming/live-bet.sqlite3" "$db"
+    if [[ -d "$incoming/first-half-cache" ]]; then
+        mv "$incoming/first-half-cache" "$state_dir/first-half-cache"
+    fi
+    echo "Imported state into $state_dir. The bot is still stopped."
+)
+
+back_out_start() {
+    echo "$1" >&2
+    systemctl disable --now "$unit"
+    echo "Stopped and disabled the bot here." >&2
+    exit 1
+}
+
+start() {
+    for name in LIVE_BET_BOT_TOKEN LIVE_BET_BOT_USERNAME LIVE_BET_USER_ID; do
+        if [[ ! -s "$env_file" ]] || [[ -z "$(env_value "$name")" ]]; then
+            echo "$env_file has no $name; run --configure first. Not started." >&2
+            exit 1
+        fi
+    done
+    if [[ ! -s "$db" ]]; then
+        echo "No imported database at $db; run --import-state first. Not started." >&2
+        exit 1
+    fi
+    if [[ ! -x "$install_root/current/.venv/bin/live-bet-tester" ]]; then
+        echo "No installed release; run this script without options first. Not started." >&2
+        exit 1
+    fi
+    require_stopped
+    local actual expected invocation current log
+    expected="$(env_value LIVE_BET_BOT_USERNAME)"
+    actual="$(env_value LIVE_BET_BOT_TOKEN | telegram_username)"
+    if [[ "${actual,,}" != "${expected,,}" ]]; then
+        echo "The saved token belongs to @$actual, not @$expected. Not started." >&2
+        exit 1
+    fi
+    systemctl enable --now "$unit" || back_out_start "Could not enable and start the bot."
+    invocation="$(systemctl show "$unit" --property=InvocationID --value)" &&
+        [[ "$invocation" =~ ^[0-9a-f]{32}$ ]] || back_out_start "Cannot identify this bot startup."
+    sleep "${LIVE_BET_START_WAIT:-30}"
+    # Scope to this invocation, not the previous startup in the same second.
+    # Consume the complete journal before searching (no early-reader SIGPIPE).
+    log="$(journalctl -b -u "$unit" "_SYSTEMD_INVOCATION_ID=$invocation" --no-pager -o cat)" ||
+        back_out_start "Cannot read the startup journal; poller ownership is unverified."
+    if grep -qi 'conflict' <<<"$log"; then
+        back_out_start "Telegram says another copy is polling this token (is the laptop bot still running?)."
+    fi
+    current="$(systemctl show "$unit" --property=InvocationID --value)" &&
+        [[ "$current" == "$invocation" ]] && service_active || back_out_start "The bot did not stay up."
+    echo "Started @$expected on $(readlink -f "$install_root/current")."
+}
+
+case "${1:-}" in
+    --configure) shift; configure "$@"; exit 0 ;;
+    --import-state) import_state; exit 0 ;;
+    --start) start; exit 0 ;;
+    "") ;;
+    *) echo "Unknown option: $1" >&2; exit 2 ;;
+esac
+
+if [[ ! -x "$python_binary" ]]; then
+    echo "Required Python 3.12 binary is unavailable: $python_binary" >&2
+    exit 1
+fi
+if [[ -n "$test_root" ]]; then
+    echo "A release build is not available under LIVE_BET_TEST_ROOT." >&2
+    exit 2
+fi
+release="$releases/$(date -u +%Y%m%dT%H%M%SZ)-$$"
+id receptionist-agent >/dev/null
+install -d -m 0755 -o root -g root "$install_root" "$releases"
+install -d -m 0700 -o root -g root "$config_dir"
+install -d -m 0700 -o "$owner" -g "$owner_group" "$state_dir"
+
+cleanup() {
+    rm -rf "$release"
+}
+trap cleanup ERR
+
+mkdir -p "$release"
+cp -a "$app_dir/." "$release/"
+rm -rf "$release/.venv" "$release/.pytest_cache" "$release/build" "$release"/*.egg-info
+"$python_binary" -m venv "$release/.venv"
+"$release/.venv/bin/pip" install --quiet --upgrade pip
+"$release/.venv/bin/pip" install --quiet "$release[test]"
+(
+    cd "$release"
+    PYTHONDONTWRITEBYTECODE=1 "$release/.venv/bin/pytest" -q -p no:cacheprovider
+)
+chown -R root:root "$release"
+chmod -R go-w,a+rX "$release"
+trap - ERR
+
+ln -sfn "$release" "$install_root/current.new"
+mv -Tf "$install_root/current.new" "$install_root/current"
+install -m 0644 -o root -g root "$script_dir/$unit" "/etc/systemd/system/$unit"
+systemctl daemon-reload
+
+current_release="$(readlink -f "$install_root/current")"
+find "$releases" -mindepth 1 -maxdepth 1 -type d -mtime +30 \
+    ! -path "$current_release" -exec rm -rf -- {} +
+
+if service_active; then
+    systemctl restart "$unit"
+    sleep 5
+    systemctl is-active --quiet "$unit"
+    echo "Installed $current_release and restarted the running bot."
+else
+    echo "Installed $current_release. The bot is not running; it starts only with --start."
+fi

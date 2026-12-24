@@ -1,0 +1,12 @@
+{
+  "test_fixture": true,
+  "sport":"nba", "event":"900000001", "away_home":["TRV","HST"],
+  "checkpoint":"halftime", "book":"TEST FIXTURE", "captured_at":"2026-01-01T19:04:00Z",
+  "evidence":"Synthetic exercise only. No book posted these prices.",
+  "markets":[
+    {"period":"game","market":"spread","include_ot":true,"status":"open","outcomes":{"away":{"line":-2,"price":-105},"home":{"line":2,"price":-115}}},
+    {"period":"game","market":"total","include_ot":true,"status":"open","outcomes":{"over":{"line":199.5,"price":-112},"under":{"line":199.5,"price":-108}}},
+    {"period":"2h","market":"spread","include_ot":true,"status":"open","outcomes":{"away":{"line":5.5,"price":105},"home":{"line":-5.5,"price":-125}}},
+    {"period":"2h","market":"total","include_ot":true,"status":"open","outcomes":{"over":{"line":112,"price":-110},"under":{"line":112,"price":-110}}}
+  ]
+}
