@@ -41,7 +41,7 @@ First-half averages have no rank or sample-size suffix. **Full game rank**
 compares all 30 teams on season shooting percentage (FG, 3PT, 2PT, FT) or
 fewest team turnovers per game. Ties share a rank; no rank is shown if league
 coverage is incomplete. League totals/ranks are cached per season and cutoff.
-Picker cards and generated poll descriptions show capture times in US Eastern
+Picker cards show capture times in US Eastern
 time (EST/EDT); already issued photos and poll drafts stay frozen.
 Cold loads may take longer; compact historical facts
 are reused on subsequent cards. NFL side panels show first-half drives and
@@ -254,11 +254,14 @@ most once per group, including uncertain attempts.
 ### Native Telegram polls and raw answers
 
 On a **new game-picker card in the owner's DM**, tap **Send to [group]**
-to review the exact question, two options (teams, full-game spreads and
-American prices) and description **on the same photo**. Tap **Confirm send**
+to review the exact question and two options (team, full-game spread and
+American price) **on the same photo**; the photo carries the book and capture
+time. Tap **Confirm send**
 to post one official Telegram photo poll to the discussion group, or **Cancel**
 to return to the card. Captured prices and photo are frozen at card generation:
-they are not re-fetched on confirmation. Both spreads must be verified at
+they are not re-fetched on confirmation. Each answer
+shows its team's logo; if either logo cannot be fetched, the poll goes out
+without pictures. Both spreads must be verified at
 halftime; a Q1/Q2 partial or a late reconstruction without those quotes cannot
 be posted as a spread poll. The group sees inline poll results, with revoting
 enabled. Only the owner DM has the send control, and a repeat confirmation

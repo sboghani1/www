@@ -73,7 +73,7 @@ def wide_png(report, baseline=None):
         text(
             x + side_w / 2,
             54,
-            f"Option {i + 1} · {nickname} {handicap}".strip(),
+            f"{nickname} {handicap}".strip(),
             34,
             color,
             True,

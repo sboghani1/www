@@ -95,16 +95,19 @@ def test_sender_registers_receipt_and_stops_duplicate_send(tmp_path, monkeypatch
     b.send_poll.assert_awaited_once()
 
 
-@pytest.mark.parametrize("timeout", [False, True])
-def test_picker_reviews_same_photo_before_native_poll_and_never_retries(tmp_path, monkeypatch, timeout):
+@pytest.mark.parametrize(
+    "timeout,description",
+    [(False, "Captured at halftime. Votes visible; practice only."), (True, ""), (False, "")],
+)
+def test_picker_reviews_same_photo_before_native_poll_and_never_retries(tmp_path, monkeypatch, timeout, description):
     path = tmp_path / "native.db"
     store = Store(path)
     store.authorize_linked_group(3, 7, -20, -90)
     store.configure_picker_target(3, 7, -20, "Discussion")
     poll = PollText(
         "Which full-game spread?",
-        "Captured at halftime. Votes visible; practice only.",
-        ("Option 1 - Away +3 (-110)", "Option 2 - Home -3 (-115)"),
+        description,
+        ("Away +3 -110", "Home -3 -115"),
     )
     store.save_picker_poll(3, 7, 9, -20, "nba:123", "digest", "My original card", poll)
     store.db.close()
@@ -116,7 +119,7 @@ def test_picker_reviews_same_photo_before_native_poll_and_never_retries(tmp_path
         allows_revoting=True,
         media=object(),
         question=poll.question,
-        description=poll.description,
+        description=poll.description or None,  # Telegram omits an empty description
         options=[NS(text=o) for o in poll.options],
     )
     group = NS(
@@ -161,6 +164,7 @@ def test_picker_reviews_same_photo_before_native_poll_and_never_retries(tmp_path
             for text in ("Discussion", poll.question, poll.description, *poll.options)
         )
         assert [k.text for k in prev["reply_markup"].inline_keyboard[0]] == ["Confirm send", "Cancel"]
+        assert prev["caption"] == prev["caption"].strip()  # Telegram trims; confirm compares exactly
         msg.caption = prev["caption"]
 
     tap("confirm")  # forged confirmation / no preview
@@ -193,7 +197,7 @@ def test_picker_reviews_same_photo_before_native_poll_and_never_retries(tmp_path
         list(poll.options),
         "exact-dm-photo",
     )
-    assert params["question"] == poll.question and params["description"] == poll.description
+    assert params["question"] == poll.question and params["description"] == (poll.description or None)
     assert not params["is_anonymous"] and params["allows_revoting"]
     row = store.db.execute("SELECT poll_id,message,digest FROM native_practice_polls").fetchone()
     assert tuple(row) == ((None, None, "digest") if timeout else ("native", 42, "digest"))

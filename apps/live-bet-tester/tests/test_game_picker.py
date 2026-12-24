@@ -170,12 +170,10 @@ def test_halftime_capture_survives_late_request_and_rejects_final(tmp_path, monk
     monkeypatch.setattr(game_picker, "season_rows", lambda *a: [])
     photo, caption, poll = game_picker.first_half_card("nba", "123", tmp_path)
     assert "Halftime" in caption and Image.open(BytesIO(photo)).format == "PNG"
-    assert poll.options == ("Option 1 - Team 1 +2.5 (-110)", "Option 2 - Team 2 -2.5 (-110)")
+    assert poll.question == "Half: Team 1 2, Team 2 3. Who covers the full game?"
+    assert poll.options == ("Team 1 +2.5 -110", "Team 2 -2.5 -110") and poll.description == ""
     path = tmp_path / "nba-123-half.json"
-    saved = json.loads(path.read_text())
-    assert poll.description == (
-        f"Halftime: T1 2, T2 3. DraftKings via ESPN · {saved['market_stamp']}. You can change your vote."
-    )
+    assert json.loads(path.read_text())["market_stamp"]
     s["header"]["competitions"][0]["status"] = status(5)
     s["boxscore"] = {}
     s["pickcenter"] = []

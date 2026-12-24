@@ -41,11 +41,12 @@ def halftime_poll_text(report):
     a, h = (re.fullmatch(pattern, t.spread) for t in (away, home))
     if not a or not h or float(a[1]) != -float(h[1]) or min(abs(int(a[2])), abs(int(h[2]))) < 100:
         return None
+    names = [t.nick or t.name for t in (away, home)]
+    # The photo above the poll already shows the book and capture time.
     return PollText(
-        f"{away.name} at {home.name} · Which full-game spread would you take at halftime?",
-        f"Halftime: {away.abbr} {away.points}, {home.abbr} {home.points}. "
-        f"DraftKings via ESPN · {report.market_stamp}. You can change your vote.",
-        (f"Option 1 - {away.name} {away.spread}", f"Option 2 - {home.name} {home.spread}"),
+        f"Half: {names[0]} {away.points}, {names[1]} {home.points}. Who covers the full game?",
+        "",
+        tuple(f"{name} {line} {price}" for name, (line, price) in zip(names, (a.groups(), h.groups()))),
     )
 
 

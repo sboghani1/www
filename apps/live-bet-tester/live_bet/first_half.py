@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 import re
 from zoneinfo import ZoneInfo
 
+from .answer_picture import logo_url
 from .espn import drives, halftime, nfl_team_rows, quarter, sides
 
 PLAYER_COLS = ("MIN", "PTS", "REB", "AST", "FG", "3PT", "FT", "TO")
@@ -64,6 +65,8 @@ class Side:
     bench: list = field(default_factory=list)
     possessions: list = field(default_factory=list)
     spread: str = UNAVAILABLE
+    nick: str = ""
+    logo: str = ""
 
     @property
     def points(self):
@@ -407,6 +410,8 @@ def project(summary, sport, event, observed: datetime, *, fetch_nfl=None):
                 "#" + color if re.fullmatch(r"[0-9A-Fa-f]{6}", color) else ("#095992", "#872d43")[n],
                 quarter(c, 0),
                 quarter(c, 1) if p >= 2 else None,
+                nick=tm.get("name") or "",
+                logo=logo_url(tm),
             )
         )
     report = Report(sport, event, phase, teams)

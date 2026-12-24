@@ -9,11 +9,14 @@ import time
 from pathlib import Path
 from urllib.error import URLError
 
-from telegram import Bot, BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, InputFile, InputMediaPhoto
+from telegram import (
+    Bot, BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, InputFile, InputMediaPhoto, InputPollOption,
+)
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, PollAnswerHandler
 from telegram.helpers import create_deep_linked_url
 
+from .answer_picture import answer_pictures
 from .card import png, prompt
 from .espn import halftime
 from .first_half import NotPlaying
@@ -102,18 +105,25 @@ async def configure_poll_button(store, target, title):
 
 
 async def post_native_poll(store, bot, owner, target, game, digest, media, question, description, options,
-                           *, expected_title=None):
+                           *, expected_title=None, pictures=None):
     if not await private_group(bot, target, store, owner, expected_title=expected_title):
         raise ValueError("Group no longer eligible; nothing sent.")
+    answers, files = options, None
+    if pictures:
+        # python-telegram-bot 22.8 does not upload files nested in poll options, so
+        # each picture goes up as its own form field that the option points to.
+        answers = [InputPollOption(o, media=InputMediaPhoto(f"attach://answer{i}")) for i, o in enumerate(options)]
+        files = {f"answer{i}": InputFile(p, filename=f"answer{i}.jpg") for i, p in enumerate(pictures)}
     store.reserve_native_poll(bot.id, owner, target, game, digest, options)
-    msg = await bot.send_poll(chat_id=target, question=question, options=options, description=description,
+    msg = await bot.send_poll(chat_id=target, question=question, options=answers, description=description or None,
                               media=media, type="regular", is_anonymous=False, allows_multiple_answers=False,
                               allows_revoting=True, allow_adding_options=False, shuffle_options=False,
-                              hide_results_until_closes=False, protect_content=True)
+                              hide_results_until_closes=False, protect_content=True,
+                              api_kwargs=files, read_timeout=30, write_timeout=30)
     poll = msg.poll
     if (msg.chat.id != target or not poll or poll.is_anonymous or poll.allows_multiple_answers
             or not poll.allows_revoting or poll.media is None or [o.text for o in poll.options] != options
-            or poll.question != question or poll.description != description):
+            or poll.question != question or (poll.description or "") != description):
         raise ValueError("Unexpected native poll receipt; check the chat, do not resend.")
     store.confirm_native_poll(bot.id, target, game, msg.message_id, poll.id)
     return msg.message_id
@@ -268,7 +278,7 @@ def configured_app(store, send_practice=None, refresh_group=None):
         target, title = draft["chat"], draft["title"]
         options = json.loads(draft["options"])
         preview = (f"Review native photo poll → {title}\n\n{draft['question']}\n\n"
-                   f"{options[0]}\n{options[1]}\n\n{draft['description']}")
+                   f"{options[0]}\n{options[1]}\n\n{draft['description']}").rstrip()
         if action == "review":
             try:
                 eligible = await private_group(bot, target, store, user, expected_title=title)
@@ -294,10 +304,11 @@ def configured_app(store, send_practice=None, refresh_group=None):
             return
         await q.answer()
         store.review_picker_poll(bot.id, user, mid, False)
+        pictures = await asyncio.to_thread(answer_pictures, store.path.parent / "first-half-cache", draft["game"])
         try:
             message_id = await post_native_poll(
                 store, bot, user, target, draft["game"], draft["digest"], InputMediaPhoto(q.message.photo[-1].file_id),
-                draft["question"], draft["description"], options, expected_title=title)
+                draft["question"], draft["description"], options, expected_title=title, pictures=pictures)
         except ValueError as exc:
             result = str(exc)
         except TelegramError:
