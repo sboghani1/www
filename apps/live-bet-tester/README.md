@@ -247,6 +247,24 @@ most once per group, including uncertain attempts.
 
 ### Native Telegram polls and raw answers
 
+On a **new game-picker card in the owner's DM**, tap **Send to [group]**
+to review the exact question, two options (teams, full-game spreads and
+American prices) and description **on the same photo**. Tap **Confirm send**
+to post one official Telegram photo poll to the discussion group, or **Cancel**
+to return to the card. Captured prices and photo are frozen at card generation:
+they are not re-fetched on confirmation. Both spreads must be verified at
+halftime; a Q1/Q2 partial or a late reconstruction without those quotes cannot
+be posted as a spread poll. The group sees inline poll results, with revoting
+enabled. Only the owner DM has the send control, and a repeat confirmation
+cannot post a second poll for the same group/game.
+
+To configure the button locally, after the group and its channel link have
+already been explicitly authorized, use `live-bet-tester picker-poll-target
+CHAT_ID "Exact group title"` with the regular bot's environment and DB. This
+verifies and stores the numerical target, not a destination chosen by name.
+Revoking group authorization also invalidates the button and pending reviews.
+Configuration and restart alone never send a poll.
+
 With the regular bot running, use `live-bet-tester send-poll CHAT_ID SPORT:EVENT_ID
 PNG QUESTION DESCRIPTION OPTION_1 OPTION_2` only after approval of the exact
 group, image and text. Quote each text argument. This sends a **non-anonymous,

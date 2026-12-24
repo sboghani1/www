@@ -1,6 +1,7 @@
 """Owner DM and explicitly authorized private-group practice photos."""
 import asyncio
 import hashlib
+import json
 import logging
 import os
 import re
@@ -45,10 +46,11 @@ def photo_keyboard(card, options, selected=None, *, group=None, username=None):
     return InlineKeyboardMarkup(rows)
 
 
-async def private_group(bot, chat_id, store, owner):
+async def private_group(bot, chat_id, store, owner, *, expected_title=None):
     chat = await bot.get_chat(chat_id)
     return (chat.id == chat_id and chat.type in ("group", "supergroup") and not chat.username
             and not chat.active_usernames and (not chat.linked_chat_id or chat.type == "supergroup")
+            and (expected_title is None or chat.title == expected_title)
             and chat.linked_chat_id == store.pinned_channel(bot.id, owner, chat_id))
 
 
@@ -82,21 +84,45 @@ async def send_native_poll(store, target, game, image, question, description, fi
     async with Bot(configured_token(expected)) as bot:
         if bot.username.lower() != expected or not store.group_allowed(bot.id, owner, target):
             raise ValueError("Dedicated bot or authorized group mismatch; nothing sent.")
-        if not await private_group(bot, target, store, owner):
-            raise ValueError("Group no longer eligible; nothing sent.")
-        options = [first, second]
-        store.reserve_native_poll(bot.id, owner, target, game, hashlib.sha256(data).hexdigest(), options)
-        msg = await bot.send_poll(chat_id=target, question=question, options=options, description=description,
-                                  media=InputMediaPhoto(InputFile(data, filename="halftime.png", attach=True)),
-                                  type="regular", is_anonymous=False, allows_multiple_answers=False,
-                                  allows_revoting=True, allow_adding_options=False, shuffle_options=False,
-                                  protect_content=True)
-        poll = msg.poll
-        if (msg.chat.id != target or not poll or poll.is_anonymous or poll.allows_multiple_answers
-                or not poll.allows_revoting or poll.media is None or [o.text for o in poll.options] != options):
-            raise ValueError("Unexpected native poll receipt; check the chat, do not resend.")
-        store.confirm_native_poll(bot.id, target, game, msg.message_id, poll.id)
-        print(f"Native poll delivered and registered (message {msg.message_id}).")
+        message = await post_native_poll(store, bot, owner, target, game, hashlib.sha256(data).hexdigest(),
+                                         InputMediaPhoto(InputFile(data, filename="halftime.png", attach=True)),
+                                         question, description, [first, second])
+        print(f"Native poll delivered and registered (message {message}).")
+
+
+async def configure_poll_button(store, target, title):
+    owner = int(os.environ["LIVE_BET_USER_ID"])
+    expected = os.environ["LIVE_BET_BOT_USERNAME"].strip().lstrip("@").lower()
+    async with Bot(configured_token(expected)) as bot:
+        if (bot.username.lower() != expected or not store.group_allowed(bot.id, owner, target)
+                or not await private_group(bot, target, store, owner, expected_title=title)):
+            raise ValueError("Bot, title or authorized group mismatch. Button destination not changed.")
+        store.configure_picker_target(bot.id, owner, target, title)
+        print("Owner DM poll button destination verified. Nothing sent.")
+
+
+async def post_native_poll(store, bot, owner, target, game, digest, media, question, description, options,
+                           *, expected_title=None):
+    if not await private_group(bot, target, store, owner, expected_title=expected_title):
+        raise ValueError("Group no longer eligible; nothing sent.")
+    store.reserve_native_poll(bot.id, owner, target, game, digest, options)
+    msg = await bot.send_poll(chat_id=target, question=question, options=options, description=description,
+                              media=media, type="regular", is_anonymous=False, allows_multiple_answers=False,
+                              allows_revoting=True, allow_adding_options=False, shuffle_options=False,
+                              hide_results_until_closes=False, protect_content=True)
+    poll = msg.poll
+    if (msg.chat.id != target or not poll or poll.is_anonymous or poll.allows_multiple_answers
+            or not poll.allows_revoting or poll.media is None or [o.text for o in poll.options] != options
+            or poll.question != question or poll.description != description):
+        raise ValueError("Unexpected native poll receipt; check the chat, do not resend.")
+    store.confirm_native_poll(bot.id, target, game, msg.message_id, poll.id)
+    return msg.message_id
+
+
+def picker_photo_keyboard(title, *, eligible):
+    action = "review" if eligible else "missing"
+    return InlineKeyboardMarkup([[InlineKeyboardButton(f"Send to {title}", callback_data=f"pollshare:{action}")],
+                                *CHOOSE_GAME.inline_keyboard])
 
 
 async def edit_photo_keyboard(edit, markup, **kwargs):
@@ -201,7 +227,8 @@ def configured_app(store, send_practice=None, refresh_group=None):
     async def deliver_card(update, context, sport, event):
         msg = update.effective_message
         try:
-            image, caption = await asyncio.to_thread(first_half_card, sport, event, store.path.parent / "first-half-cache")
+            image, caption, poll = await asyncio.to_thread(first_half_card, sport, event,
+                                                          store.path.parent / "first-half-cache")
         except NotPlaying:
             if await picker_allowed(update, context):
                 await msg.reply_text("That game is no longer in progress.")
@@ -214,7 +241,71 @@ def configured_app(store, send_practice=None, refresh_group=None):
                                      reply_markup=CHOOSE_GAME)
             return
         if await picker_allowed(update, context):
-            await msg.reply_photo(image, caption=caption, reply_markup=CHOOSE_GAME)
+            target = store.picker_target(context.bot.id, user) if allowed(update, user) else None
+            markup = picker_photo_keyboard(target["title"], eligible=poll is not None) if target else CHOOSE_GAME
+            sent = await msg.reply_photo(image, caption=caption, reply_markup=markup)
+            if target and poll:
+                store.save_picker_poll(context.bot.id, user, sent.message_id, target["chat"], f"{sport}:{event}",
+                                       hashlib.sha256(image).hexdigest(), caption, poll)
+
+    async def pollshare_callback(update, context):
+        q = update.callback_query
+        if not allowed(update, user):
+            await q.answer("Only the owner can share from the private bot chat.")
+            return
+        action = q.data.split(":")[1]
+        if action == "missing":
+            await q.answer("No verified full-game spread for both sides at halftime. No poll can be sent.",
+                           show_alert=True)
+            return
+        bot = context.bot
+        mid = q.message.message_id
+        try:
+            draft = store.picker_poll(bot.id, user, mid)
+        except ValueError as exc:
+            await q.answer(str(exc), show_alert=True)
+            return
+        target, title = draft["chat"], draft["title"]
+        options = json.loads(draft["options"])
+        preview = (f"Review native photo poll → {title}\n\n{draft['question']}\n\n"
+                   f"{options[0]}\n{options[1]}\n\n{draft['description']}")
+        if action == "review":
+            try:
+                eligible = await private_group(bot, target, store, user, expected_title=title)
+            except TelegramError:
+                await q.answer("Cannot verify the destination right now. Nothing sent.", show_alert=True)
+                return
+            if not eligible:
+                await q.answer("The configured group no longer matches. Nothing sent.", show_alert=True)
+                return
+            await q.answer()
+            await q.edit_message_caption(caption=preview, reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("Confirm send", callback_data="pollshare:confirm"),
+                InlineKeyboardButton("Cancel", callback_data="pollshare:cancel")]]))
+            store.review_picker_poll(bot.id, user, mid, True)
+            return
+        if action == "cancel":
+            store.review_picker_poll(bot.id, user, mid, False)
+            await q.answer()
+            await q.edit_message_caption(caption=draft["caption"], reply_markup=picker_photo_keyboard(title, eligible=True))
+            return
+        if not draft["reviewing"] or q.message.caption != preview or not q.message.photo:
+            await q.answer("Review the poll on the original DM card before confirming.", show_alert=True)
+            return
+        await q.answer()
+        store.review_picker_poll(bot.id, user, mid, False)
+        try:
+            message_id = await post_native_poll(
+                store, bot, user, target, draft["game"], draft["digest"], InputMediaPhoto(q.message.photo[-1].file_id),
+                draft["question"], draft["description"], options, expected_title=title)
+        except ValueError as exc:
+            result = str(exc)
+        except TelegramError:
+            # A timeout may follow delivery. Never retry a reserved send.
+            result = f"Poll delivery not confirmed. Check {title} before taking any action."
+        else:
+            result = f"Native poll sent to {title} (message {message_id})."
+        await q.edit_message_caption(caption=f"{draft['caption']}\n\n{result}", reply_markup=CHOOSE_GAME)
 
     async def picker_callback(update, context):
         q = update.callback_query
@@ -405,6 +496,7 @@ def configured_app(store, send_practice=None, refresh_group=None):
     app.add_handler(CommandHandler("sharepractice", share_command))
     app.add_handler(CallbackQueryHandler(callback, pattern=r"^(?:open:(?:live|replay):\d+|pick:(?:live|replay):\d+:(?:-1|[0-7]))$"))
     app.add_handler(CallbackQueryHandler(picker_callback, pattern=r"^games:(?:list|(?:nba|nfl):[0-9]{1,18})$"))
+    app.add_handler(CallbackQueryHandler(pollshare_callback, pattern=r"^pollshare:(?:review|confirm|cancel|missing)$"))
     async def privacy_info(update, context):
         await update.callback_query.answer("Only members who voted on this card can open names and counts "
                                            "in their bot DM. Undo removes your entry.", show_alert=True)

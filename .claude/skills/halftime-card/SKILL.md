@@ -10,6 +10,12 @@ a game)** or the **Choose a game** button on `/start`, `/help`, or a previous
 card. Select a matchup. The bot replies to the requesting chat only, in the
 owner DM or a previously authorized private group. No poll or wager is created.
 
+If the owner wants to share a generated DM card, **Send to [configured group]**
+previews the native photo poll; only **Confirm send** posts it. The destination
+must be the separately configured, authorized numeric discussion group. Use
+only the two verified halftime full-game spreads printed on that same image;
+do not use a later price or a calculated second-half equivalent.
+
 For the same local workflow, from `apps/live-bet-tester` use the installed
 `live-bet-tester games` command to find the live event, then
 `live-bet-tester first-half-card SPORT EVENT --out OUTPUT.png`. Use the

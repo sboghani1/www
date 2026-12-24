@@ -47,6 +47,16 @@ class Store:
               bot INTEGER NOT NULL, owner INTEGER NOT NULL, chat INTEGER NOT NULL,
               channel INTEGER NOT NULL CHECK(channel < 0 AND channel != chat), PRIMARY KEY(bot,owner),
               FOREIGN KEY(bot,owner,chat) REFERENCES practice_groups(bot,owner,chat) ON DELETE CASCADE);
+            CREATE TABLE IF NOT EXISTS picker_poll_target (
+              bot INTEGER NOT NULL, owner INTEGER NOT NULL, chat INTEGER NOT NULL, title TEXT NOT NULL,
+              PRIMARY KEY(bot,owner),
+              FOREIGN KEY(bot,owner,chat) REFERENCES practice_groups(bot,owner,chat) ON DELETE CASCADE);
+            CREATE TABLE IF NOT EXISTS picker_poll_cards (
+              bot INTEGER NOT NULL, owner INTEGER NOT NULL, message INTEGER NOT NULL, chat INTEGER NOT NULL,
+              game TEXT NOT NULL, digest TEXT NOT NULL, caption TEXT NOT NULL, question TEXT NOT NULL,
+              description TEXT NOT NULL, options TEXT NOT NULL, reviewing INTEGER NOT NULL DEFAULT 0,
+              PRIMARY KEY(bot,owner,message),
+              FOREIGN KEY(bot,owner,chat) REFERENCES practice_groups(bot,owner,chat) ON DELETE CASCADE);
             CREATE TABLE IF NOT EXISTS practice_group_posts (
               bot INTEGER, chat INTEGER, game TEXT, photo INTEGER NOT NULL REFERENCES practice_photos,
               message INTEGER, PRIMARY KEY(bot,chat,game));
@@ -202,6 +212,43 @@ class Store:
     def confirm_photo(self, card, message):
         with self.db:
             self.db.execute("UPDATE practice_photos SET message=? WHERE id=?", (message, card))
+
+    def picker_target(self, bot, owner):
+        return self.db.execute("""SELECT t.chat,t.title FROM picker_poll_target t
+            JOIN linked_group_exception e USING(bot,owner,chat)
+            WHERE t.bot=? AND t.owner=?""", (bot, owner)).fetchone()
+
+    def configure_picker_target(self, bot, owner, chat, title):
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.pinned_channel(bot, owner, chat) is None or not title.strip():
+                raise ValueError("Expected the verified, authorized discussion group and its title.")
+            self.db.execute("""INSERT INTO picker_poll_target(bot,owner,chat,title) VALUES (?,?,?,?)
+                ON CONFLICT(bot,owner) DO NOTHING""", (bot, owner, chat, title))
+            target = self.picker_target(bot, owner)
+            if target is None or (target["chat"], target["title"]) != (chat, title):
+                raise ValueError("A different picker destination is configured; not changing it.")
+
+    def save_picker_poll(self, bot, owner, message, chat, game, digest, caption, poll):
+        with self.db:
+            self.db.execute("""INSERT INTO picker_poll_cards
+                (bot,owner,message,chat,game,digest,caption,question,description,options)
+                VALUES (?,?,?,?,?,?,?,?,?,?)""", (bot, owner, message, chat, game, digest, caption,
+                                                 poll.question, poll.description, json.dumps(poll.options)))
+
+    def picker_poll(self, bot, owner, message):
+        row = self.db.execute("""SELECT c.*,t.title FROM picker_poll_cards c
+            JOIN picker_poll_target t USING(bot,owner,chat)
+            JOIN linked_group_exception e USING(bot,owner,chat)
+            WHERE c.bot=? AND c.owner=? AND c.message=?""", (bot, owner, message)).fetchone()
+        if row is None:
+            raise ValueError("No shareable card for this message and destination. Choose a game again.")
+        return row
+
+    def review_picker_poll(self, bot, owner, message, reviewing):
+        with self.db:
+            self.db.execute("UPDATE picker_poll_cards SET reviewing=? WHERE bot=? AND owner=? AND message=?",
+                            (reviewing, bot, owner, message))
 
     def reserve_native_poll(self, bot, owner, chat, game, digest, options):
         if not re.fullmatch(r"(nba|nfl):[0-9]+", game):

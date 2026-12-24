@@ -167,14 +167,15 @@ def test_halftime_capture_survives_late_request_and_rejects_final(tmp_path, monk
     s = snapshot()
     monkeypatch.setattr(game_picker, "espn", lambda *a, **kw: s)
     monkeypatch.setattr(game_picker, "season_rows", lambda *a: [])
-    photo, caption = game_picker.first_half_card("nba", "123", tmp_path)
+    photo, caption, poll = game_picker.first_half_card("nba", "123", tmp_path)
     assert "Halftime" in caption and Image.open(BytesIO(photo)).format == "PNG"
+    assert poll.options == ("Option 1 - Team 1 +2.5 (-110)", "Option 2 - Team 2 -2.5 (-110)")
     assert (tmp_path / "nba-123-half.json").exists()
     s["header"]["competitions"][0]["status"] = status(5)
     s["boxscore"] = {}
     s["pickcenter"] = []
     s["plays"].append(play(6, 3, "Shot", "1", ["10"], 2))
-    assert game_picker.first_half_card("nba", "123", tmp_path) == (photo, caption)
+    assert game_picker.first_half_card("nba", "123", tmp_path) == (photo, caption, poll)
     s["header"]["competitions"][0]["status"] = status(5, "STATUS_FINAL", "post")
     with pytest.raises(NotPlaying):
         game_picker.first_half_card("nba", "123", tmp_path)
@@ -290,7 +291,11 @@ def test_telegram_button_delivers_card_only_to_requesting_chat(tmp_path, monkeyp
 
     def card(sport, event, cache):
         assert (sport, event) == ("nba", "123")
-        return b"image", "T1 at T2 · Halftime"
+        return (
+            b"image",
+            "T1 at T2 · Halftime",
+            game_picker.PollText("Question?", "Description.", ("A +2.5", "B -2.5")),
+        )
 
     monkeypatch.setattr(bot_module, "first_half_card", card)
     tasks = []
@@ -308,6 +313,9 @@ def test_telegram_button_delivers_card_only_to_requesting_chat(tmp_path, monkeyp
         application=NS(create_task=lambda coro, **kw: tasks.append(asyncio.create_task(coro))),
         bot=NS(id=3, get_chat=AsyncMock()),
     )
+    store.authorize_linked_group(3, 7, -21, -98)
+    store.configure_picker_target(3, 7, -21, "Example Group")
+    msg.reply_photo.return_value = NS(message_id=42)
     asyncio.run(by_command["start"](u, ctx))
     button = msg.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0]
     u.callback_query.data = button.callback_data
@@ -322,6 +330,11 @@ def test_telegram_button_delivers_card_only_to_requesting_chat(tmp_path, monkeyp
 
     asyncio.run(select())
     assert msg.reply_photo.await_args.args == (b"image",)
+    assert (
+        msg.reply_photo.await_args.kwargs["reply_markup"].inline_keyboard[0][0].text
+        == "Send to Example Group"
+    )
+    assert store.picker_poll(3, 7, 42)["game"] == "nba:123"
     chat.type = "supergroup"
     chat.id = -20
     asyncio.run(select())
@@ -333,3 +346,15 @@ def test_telegram_button_delivers_card_only_to_requesting_chat(tmp_path, monkeyp
     tasks.clear()
     asyncio.run(select())
     assert msg.reply_photo.await_count == 2
+    assert msg.reply_photo.await_args.kwargs["reply_markup"] == bot_module.CHOOSE_GAME
+
+
+def test_unverified_or_partial_spread_is_not_shareable():
+    report = project(snapshot(), "nba", "123", NOW)
+    assert game_picker.halftime_poll_text(report) is not None
+    report.phase = "First half so far"
+    assert game_picker.halftime_poll_text(report) is None
+    report.phase = "Halftime"
+    for value in ("—", "-3.5 (-110)", "-2.5", "-2.5 (+1)"):
+        report.teams[1].spread = value
+        assert game_picker.halftime_poll_text(report) is None

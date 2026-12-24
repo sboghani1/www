@@ -27,6 +27,31 @@ class Game:
     start: str
 
 
+@dataclass(frozen=True)
+class PollText:
+    question: str
+    description: str
+    options: tuple[str, str]
+
+
+def halftime_poll_text(report):
+    """Freeze the two prices from the very same projection used to render the photo."""
+    if report.phase != "Halftime" or not report.market_stamp:
+        return None
+    away, home = report.teams
+    pattern = r"([+-]\d+(?:\.\d+)?) \(([+-]\d+)\)"
+    a, h = (re.fullmatch(pattern, t.spread) for t in (away, home))
+    if not a or not h or float(a[1]) != -float(h[1]) or min(abs(int(a[2])), abs(int(h[2]))) < 100:
+        return None
+    return PollText(
+        f"{away.name} at {home.name} · Which full-game spread would you take at halftime?",
+        f"Halftime: {away.abbr} {away.points}, {home.abbr} {home.points}. "
+        f"DraftKings via ESPN · {report.market_stamp}. Practice only; no wager. "
+        "Votes are visible to other voters and recorded by the bot. You can change your vote.",
+        (f"Option 1 - {away.name} {away.spread}", f"Option 2 - {home.name} {home.spread}"),
+    )
+
+
 def live_games(now=None):
     now = (now or datetime.now(UTC)).astimezone(ET)
     dates = [now.date()]
@@ -111,4 +136,4 @@ def first_half_card(sport, event, cache_dir: Path):
     caption = f"{' at '.join(t.name for t in report.teams)} · {report.phase}\n" + " · ".join(
         f"{t.abbr} {t.points}" for t in report.teams
     )
-    return wide_png(report, baseline), caption
+    return wide_png(report, baseline), caption, halftime_poll_text(report)

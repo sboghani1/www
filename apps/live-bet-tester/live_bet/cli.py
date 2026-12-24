@@ -58,6 +58,9 @@ def parser():
     poll.add_argument("description")
     poll.add_argument("first", help="Option 1")
     poll.add_argument("second", help="Option 2")
+    dest = sub.add_parser("picker-poll-target", help="Enable the owner DM send button for one already-pinned private group")
+    dest.add_argument("chat", type=int)
+    dest.add_argument("title", help="Exact live group title, not a lookup by name")
     keychain = sub.add_parser("keychain-setup", help="Enroll the bot token once in macOS login Keychain")
     keychain.add_argument("username")
     keychain.add_argument("--replace", action="store_true", help="Explicitly replace a rotated token")
@@ -83,7 +86,7 @@ def execute(a):
         return
     if a.cmd == "first-half-card":
         from .game_picker import first_half_card
-        image, caption = first_half_card(a.sport, a.event, a.db.parent / "first-half-cache")
+        image, caption, _ = first_half_card(a.sport, a.event, a.db.parent / "first-half-cache")
         a.out.write_bytes(image)
         print(caption, a.out, sep="\n")
         return
@@ -146,6 +149,10 @@ def execute(a):
         import asyncio
         from .bot import send_native_poll
         asyncio.run(send_native_poll(store, a.chat, a.game, a.image, a.question, a.description, a.first, a.second))
+    elif a.cmd == "picker-poll-target":
+        import asyncio
+        from .bot import configure_poll_button
+        asyncio.run(configure_poll_button(store, a.chat, a.title))
     elif a.cmd == "settle":
         for sport, event in store.unsettled():
             if settle(store, sport, event, load_summary(sport, event)):
