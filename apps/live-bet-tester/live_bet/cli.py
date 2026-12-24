@@ -33,6 +33,11 @@ def parser():
         if cmd == "watch":
             s.add_argument("--nba-root", type=Path, default=Path("/var/lib/nba-live-odds"))
             s.add_argument("--once", action="store_true")
+    sub.add_parser("games", help="List NBA and NFL games that have started but not finished")
+    first = sub.add_parser("first-half-card", help="Render the same first-half PNG as the Telegram game button")
+    first.add_argument("sport", choices=SPORTS)
+    first.add_argument("event")
+    first.add_argument("--out", type=Path, required=True)
     for cmd in ("preview", "import"):
         s = sub.add_parser(cmd, help="Render locally without writing the DB" if cmd == "preview"
                            else "Import a replay or an observed halftime quote")
@@ -66,6 +71,22 @@ def parser():
 
 
 def execute(a):
+    if a.cmd == "games":
+        from .game_picker import live_games
+        games, warnings = live_games()
+        for g in games:
+            print(g.sport, g.event, g.label)
+        for warning in warnings:
+            print(warning, file=sys.stderr)
+        if not games:
+            print("No in-progress games found on the available scoreboards.")
+        return
+    if a.cmd == "first-half-card":
+        from .game_picker import first_half_card
+        image, caption = first_half_card(a.sport, a.event, a.db.parent / "first-half-cache")
+        a.out.write_bytes(image)
+        print(caption, a.out, sep="\n")
+        return
     if a.cmd == "keychain-setup":
         import asyncio
         from .keychain import enroll

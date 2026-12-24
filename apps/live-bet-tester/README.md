@@ -16,6 +16,38 @@ on either side stay gray.
 
 ## Local setup and no-send preview
 
+### On-demand game picker
+
+In Telegram, tap **Menu → /halftime (Choose a game)** or tap **Choose a game**
+on the bot's `/start`, `/help`, or previous image. The menu combines live NBA
+and NFL scoreboards, including games continuing past midnight Eastern. Tap
+a matchup to get a wide PNG **in that chat only**. No poll, wager, schedule,
+or cross-chat share is created. Available in the owner's DM and previously
+authorized private groups. Refresh the list if a game has finished.
+
+In Q1/Q2 the image says **First half so far**; before Q2 starts its cells
+are blank. At halftime the bot can save a verified observation in
+`first-half-cache/` next to the configured DB. In Q3/Q4/OT it uses that
+event's matching halftime observation, or rebuilds Q1/Q2 from the play log
+and official quarter scores. It does not show later scores or use a later
+player box or sportsbook price as halftime data. Rebuilt player lines are
+labeled as such; missing or unverifiable fields are shown as unavailable.
+The picker is on demand, not a background halftime watcher.
+
+NBA side panels show starters and bench players with minutes, points, rebounds,
+assists, shooting splits, and turnovers. Season averages use only earlier
+completed regular-season games; verified first-half and full-game figures
+have separate columns. Cold loads may take longer; compact historical facts
+are reused on subsequent cards. NFL side panels show first-half drives and
+their outcomes. For the same flow without Telegram:
+
+```sh
+live-bet-tester games
+live-bet-tester first-half-card nba EVENT_ID --out /tmp/first-half.png
+```
+
+### Install and preview examples
+
 From `apps/live-bet-tester` with Python 3.11+:
 
 ```sh

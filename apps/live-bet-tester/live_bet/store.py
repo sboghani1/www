@@ -21,6 +21,7 @@ class Board:
 
 class Store:
     def __init__(self, path: Path):
+        self.path = Path(path)
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys=ON")

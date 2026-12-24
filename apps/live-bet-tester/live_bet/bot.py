@@ -8,17 +8,20 @@ import time
 from pathlib import Path
 from urllib.error import URLError
 
-from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, InputFile, InputMediaPhoto
+from telegram import Bot, BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, InputFile, InputMediaPhoto
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, PollAnswerHandler
 from telegram.helpers import create_deep_linked_url
 
 from .card import png, prompt
 from .espn import halftime
+from .first_half import NotPlaying
+from .game_picker import FEED_ERRORS, first_half_card, live_games
 from .keychain import configured_token
 from .watch import load_summary
 
 ALLOWED_UPDATES = ["message", "callback_query", "poll_answer"]
+CHOOSE_GAME = InlineKeyboardMarkup([[InlineKeyboardButton("🏀🏈 Choose a game", callback_data="games:list")]])
 
 
 def allowed(update, user):
@@ -160,6 +163,13 @@ def configured_app(store, send_practice=None, refresh_group=None):
     async def verify(app):
         if app.bot.username.lower() != expected:
             raise RuntimeError("Telegram username does not match the configured practice bot")
+        try:
+            commands = await app.bot.get_my_commands()
+            if not any(c.command == "halftime" for c in commands):
+                await app.bot.set_my_commands(
+                    [*commands, BotCommand("halftime", "Choose a game · NBA or NFL first-half card")])
+        except TelegramError as exc:
+            logging.warning("Could not register Telegram menu; /halftime remains available: %s", type(exc).__name__)
         if send_practice is not None:
             await send_photo_once(store, app.bot, user, *send_practice)
         if refresh_group is not None:
@@ -170,6 +180,71 @@ def configured_app(store, send_practice=None, refresh_group=None):
             else:
                 print("Existing group keyboard refreshed; no new photo sent.", flush=True)
 
+    async def picker_allowed(update, context):
+        if allowed(update, user):
+            return True
+        chat, actor = update.effective_chat, update.effective_user
+        return bool(chat and chat.type in ("group", "supergroup") and actor and not actor.is_bot
+                    and store.group_allowed(context.bot.id, user, chat.id)
+                    and await private_group(context.bot, chat.id, store, user))
+
+    async def menu(message):
+        games, warnings = await asyncio.to_thread(live_games)
+        rows = [[InlineKeyboardButton(g.label, callback_data=f"games:{g.sport}:{g.event}")] for g in games]
+        rows.append([InlineKeyboardButton("Refresh games", callback_data="games:list")])
+        text = ("Choose an in-progress game for its first-half card." if games
+                else "No in-progress games found on the available scoreboards.")
+        await message.reply_text("\n".join([text, *warnings]), reply_markup=InlineKeyboardMarkup(rows))
+
+    pending_cards = set()
+
+    async def deliver_card(update, context, sport, event):
+        msg = update.effective_message
+        try:
+            image, caption = await asyncio.to_thread(first_half_card, sport, event, store.path.parent / "first-half-cache")
+        except NotPlaying:
+            if await picker_allowed(update, context):
+                await msg.reply_text("That game is no longer in progress.")
+                await menu(msg)
+            return
+        except FEED_ERRORS as exc:
+            logging.warning("First-half card %s %s: %s", sport, event, exc)
+            if await picker_allowed(update, context):
+                await msg.reply_text("ESPN’s first-half data could not be verified. Try again shortly.",
+                                     reply_markup=CHOOSE_GAME)
+            return
+        if await picker_allowed(update, context):
+            await msg.reply_photo(image, caption=caption, reply_markup=CHOOSE_GAME)
+
+    async def picker_callback(update, context):
+        q = update.callback_query
+        if not await picker_allowed(update, context):
+            await q.answer("This game picker is not enabled in this chat.")
+            return
+        if q.data == "games:list":
+            await q.answer()
+            await menu(update.effective_message)
+            return
+        _, sport, event = q.data.split(":")
+        key = (update.effective_chat.id, sport, event)
+        if key in pending_cards or len(pending_cards) >= 3:
+            await q.answer("A card is being prepared. Please wait a moment.")
+            return
+        await q.answer("Preparing the first-half card…")
+        pending_cards.add(key)
+
+        async def work():
+            try:
+                await deliver_card(update, context, sport, event)
+            finally:
+                pending_cards.discard(key)
+
+        context.application.create_task(work(), update=update)
+
+    async def picker_command(update, context):
+        if await picker_allowed(update, context):
+            await menu(update.effective_message)
+
     async def command(update, context):
         msg = update.effective_message
         cmd = msg.text.split()[0].split("@")[0][1:].lower()
@@ -179,13 +254,16 @@ def configured_app(store, send_practice=None, refresh_group=None):
                 await private_results(update, context, store, user, int(link[1]), -int(link[2]))
                 return
         if not allowed(update, user):
+            if cmd in {"start", "help"} and await picker_allowed(update, context):
+                await msg.reply_text("First-half cards for NBA and NFL games in progress.", reply_markup=CHOOSE_GAME)
             return
         if cmd in {"start", "help"}:
             await msg.reply_text("Halftime practice only; no wagers.\n/live — fresh halftime cards\n"
                                  "/replay — completed games, scores hidden until you pick\n"
                                  "/results — your last ten graded choices\n"
                                  "To share a two-option photo: authorize a private group with /allowgroup, "
-                                 "then reply here to the photo with /sharepractice GROUP_ID SPORT:EVENT_ID.")
+                                 "then reply here to the photo with /sharepractice GROUP_ID SPORT:EVENT_ID.",
+                                 reply_markup=CHOOSE_GAME)
         elif cmd == "results":
             await msg.reply_text("\n\n".join(store.recent(user)) or "No practice picks yet.")
         else:
@@ -322,9 +400,11 @@ def configured_app(store, send_practice=None, refresh_group=None):
 
     app = Application.builder().token(token).post_init(verify).build()
     app.add_handler(CommandHandler(["start", "help", "live", "replay", "results"], command))
+    app.add_handler(CommandHandler("halftime", picker_command))
     app.add_handler(CommandHandler(["allowgroup", "disallowgroup"], group_command))
     app.add_handler(CommandHandler("sharepractice", share_command))
     app.add_handler(CallbackQueryHandler(callback, pattern=r"^(?:open:(?:live|replay):\d+|pick:(?:live|replay):\d+:(?:-1|[0-7]))$"))
+    app.add_handler(CallbackQueryHandler(picker_callback, pattern=r"^games:(?:list|(?:nba|nfl):[0-9]{1,18})$"))
     async def privacy_info(update, context):
         await update.callback_query.answer("Only members who voted on this card can open names and counts "
                                            "in their bot DM. Undo removes your entry.", show_alert=True)

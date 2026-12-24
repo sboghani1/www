@@ -37,3 +37,6 @@ service as part of a preview.
    confirmed receipt. Use `native_current_votes` for its observed current
    picks, `native_poll_events` for the changes, and keep manual screenshot
    results separate from both native events and button ballots.
+   For the **Choose a game** button or `/halftime`, use the
+   [halftime-card workflow](../halftime-card/SKILL.md): only active games
+   are listed, and requests after halftime still show just the first half.
