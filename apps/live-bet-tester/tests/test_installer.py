@@ -37,10 +37,20 @@ def archive(tmp_path, *, rows=1, extra=None):
     return out.getvalue()
 
 
-def run(root, *args, stdin=b"", env=None):
+def stand_in_systemctl(folder, active):
+    """Never the host's systemctl: once the real bot runs, is-active would say so."""
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "systemctl").write_text(f"#!/bin/sh\nexit {0 if active else 3}\n")
+    (folder / "systemctl").chmod(0o755)
+    return folder
+
+
+def run(root, *args, stdin=b"", env=None, active=False):
+    stand_in = stand_in_systemctl(root.parent / f"systemctl-{'active' if active else 'inactive'}", active)
     return subprocess.run(
         ["bash", str(SCRIPT), *args], input=stdin, capture_output=True, timeout=60,
-        env={**os.environ, "LIVE_BET_TEST_ROOT": str(root), "LIVE_BET_PYTHON": sys.executable, **(env or {})},
+        env={**os.environ, "PATH": f"{stand_in}:{os.environ['PATH']}", "LIVE_BET_TEST_ROOT": str(root),
+             "LIVE_BET_PYTHON": sys.executable, **(env or {})},
     )
 
 
@@ -84,6 +94,17 @@ def test_import_state_refuses_unexpected_entries_and_changes_nothing(tmp_path):
     garbage = run(root, "--import-state", stdin=b"not a tar.gz")
     assert garbage.returncode != 0
     assert sorted(p.name for p in state(root).iterdir()) == before
+
+
+def test_import_state_refuses_while_the_bot_runs(tmp_path):
+    root = tmp_path / "root"
+    assert run(root, "--import-state", stdin=archive(tmp_path)).returncode == 0
+    before = sorted(p.name for p in state(root).iterdir())
+    busy = run(root, "--import-state", stdin=archive(tmp_path, rows=2), active=True)
+    assert busy.returncode == 1 and b"The bot is running" in busy.stderr
+    assert sorted(p.name for p in state(root).iterdir()) == before
+    db = state(root) / "live-bet.sqlite3"
+    assert sqlite3.connect(db).execute("SELECT count(*) FROM practice_groups").fetchone() == (1,)
 
 
 def fake_host(tmp_path, journal):
