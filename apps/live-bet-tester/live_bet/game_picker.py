@@ -7,15 +7,13 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
-from .espn import SPORTS, espn, halftime, nfl_snapshot, plays, sides
-from .first_half import Report, Side, active, project
+from .espn import SPORTS, espn, halftime, nfl_snapshot, plays, sides, stamp
+from .first_half import EASTERN, Report, Side, active, cached_market_stamp, project
 from .season import season_rows, write_json
 from .wide_card import wide_png
 
 log = logging.getLogger(__name__)
-ET = ZoneInfo("America/New_York")
 FEED_ERRORS = (OSError, ValueError, IndexError, KeyError)
 
 
@@ -46,14 +44,13 @@ def halftime_poll_text(report):
     return PollText(
         f"{away.name} at {home.name} · Which full-game spread would you take at halftime?",
         f"Halftime: {away.abbr} {away.points}, {home.abbr} {home.points}. "
-        f"DraftKings via ESPN · {report.market_stamp}. Practice only; no wager. "
-        "Votes are visible to other voters and recorded by the bot. You can change your vote.",
+        f"DraftKings via ESPN · {report.market_stamp}. You can change your vote.",
         (f"Option 1 - {away.name} {away.spread}", f"Option 2 - {home.name} {home.spread}"),
     )
 
 
 def live_games(now=None):
-    now = (now or datetime.now(UTC)).astimezone(ET)
+    now = (now or datetime.now(UTC)).astimezone(EASTERN)
     dates = [now.date()]
     if now.hour < 6:
         dates.insert(0, now.date() - timedelta(days=1))
@@ -108,6 +105,7 @@ def first_half_card(sport, event, cache_dir: Path):
             and saved.phase == "Halftime"
             and [(t.id, t.q1, t.q2) for t in saved.teams] == [(t.id, t.q1, t.q2) for t in report.teams]
         ):
+            saved.market_stamp = cached_market_stamp(saved.market_stamp, stamp(c["date"]))
             # A partial halftime feed can contain a genuine quote but not the
             # players yet. Retain verified fields without hiding useful Q1/Q2 reconstruction.
             if sport == "nba":

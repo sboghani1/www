@@ -35,9 +35,15 @@ labeled as such; missing or unverifiable fields are shown as unavailable.
 The picker is on demand, not a background halftime watcher.
 
 NBA side panels show starters and bench players with minutes, points, rebounds,
-assists, shooting splits, and turnovers. Season averages use only earlier
-completed regular-season games; verified first-half and full-game figures
-have separate columns. Cold loads may take longer; compact historical facts
+assists, shooting splits, and turnovers. NBA season averages are through the
+previous Eastern game day, excluding the non-standings NBA Cup championship.
+First-half averages have no rank or sample-size suffix. **Full game rank**
+compares all 30 teams on season shooting percentage (FG, 3PT, 2PT, FT) or
+fewest team turnovers per game. Ties share a rank; no rank is shown if league
+coverage is incomplete. League totals/ranks are cached per season and cutoff.
+Picker cards and generated poll descriptions show capture times in US Eastern
+time (EST/EDT); already issued photos and poll drafts stay frozen.
+Cold loads may take longer; compact historical facts
 are reused on subsequent cards. NFL side panels show first-half drives and
 their outcomes. For the same flow without Telegram:
 

@@ -2,8 +2,9 @@
 
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 import re
+from zoneinfo import ZoneInfo
 
 from .espn import drives, halftime, nfl_team_rows, quarter, sides
 
@@ -26,6 +27,25 @@ TEAM_KEYS = {
     "Team turnovers": "totalTurnovers",
 }
 UNAVAILABLE = "—"
+EASTERN = ZoneInfo("America/New_York")
+
+
+def eastern_stamp(observed):
+    return observed.astimezone(EASTERN).strftime("%b %-d, %-I:%M:%S %p %Z")
+
+
+def cached_market_stamp(label, tip):
+    """Old captures stored either 'HH:MM:SS UTC' or 'Mon DD, HH:MM:SS UTC'."""
+    if not label.endswith(" UTC"):
+        return label
+    day, _, clock = label.removesuffix(" UTC").rpartition(", ")
+    tip = tip.astimezone(UTC)
+    observed = datetime.combine(tip.date(), datetime.strptime(clock, "%H:%M:%S").time(), UTC)
+    if observed < tip:
+        observed += timedelta(days=1)
+    if day and observed.strftime("%b %d") != day:
+        raise ValueError("Cached quote date does not match the game.")
+    return eastern_stamp(observed)
 
 
 class NotPlaying(ValueError):
@@ -356,7 +376,7 @@ def _markets(report, summary, observed):
     if all(totals) and totals[0][0] == totals[1][0] > 0:
         report.total = f"{totals[0][0]:g}   Over {totals[0][1]:+d} / Under {totals[1][1]:+d}"
     if report.total != UNAVAILABLE or report.teams[0].spread != UNAVAILABLE:
-        report.market_stamp = observed.strftime("%b %d, %H:%M:%S UTC")
+        report.market_stamp = eastern_stamp(observed)
 
 
 def project(summary, sport, event, observed: datetime, *, fetch_nfl=None):
@@ -398,7 +418,7 @@ def project(summary, sport, event, observed: datetime, *, fetch_nfl=None):
             else f"{teams[int(b > a)].abbr} led by {abs(a - b)} at the break."
         )
     else:
-        report.notes.append(f"Incomplete first half. Observed {observed:%H:%M UTC}.")
+        report.notes.append(f"Incomplete first half. Observed {eastern_stamp(observed)}.")
     if sport == "nba":
         in_first = (
             p <= 2

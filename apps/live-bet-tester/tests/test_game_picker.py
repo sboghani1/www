@@ -1,4 +1,5 @@
 import asyncio
+import json
 from copy import deepcopy
 from datetime import UTC, datetime
 from io import BytesIO
@@ -11,7 +12,7 @@ from telegram.ext import CallbackQueryHandler, CommandHandler
 
 from live_bet import bot as bot_module
 from live_bet import game_picker, season
-from live_bet.first_half import PLAYER_KEYS, NotPlaying, project
+from live_bet.first_half import PLAYER_KEYS, NotPlaying, cached_market_stamp, eastern_stamp, project
 from live_bet.store import Store
 
 NOW = datetime(2026, 12, 23, 23, 15, tzinfo=UTC)
@@ -170,7 +171,11 @@ def test_halftime_capture_survives_late_request_and_rejects_final(tmp_path, monk
     photo, caption, poll = game_picker.first_half_card("nba", "123", tmp_path)
     assert "Halftime" in caption and Image.open(BytesIO(photo)).format == "PNG"
     assert poll.options == ("Option 1 - Team 1 +2.5 (-110)", "Option 2 - Team 2 -2.5 (-110)")
-    assert (tmp_path / "nba-123-half.json").exists()
+    path = tmp_path / "nba-123-half.json"
+    saved = json.loads(path.read_text())
+    assert poll.description == (
+        f"Halftime: T1 2, T2 3. DraftKings via ESPN · {saved['market_stamp']}. You can change your vote."
+    )
     s["header"]["competitions"][0]["status"] = status(5)
     s["boxscore"] = {}
     s["pickcenter"] = []
@@ -179,6 +184,17 @@ def test_halftime_capture_survives_late_request_and_rejects_final(tmp_path, monk
     s["header"]["competitions"][0]["status"] = status(5, "STATUS_FINAL", "post")
     with pytest.raises(NotPlaying):
         game_picker.first_half_card("nba", "123", tmp_path)
+
+
+@pytest.mark.parametrize("label", ["04:44:40 UTC", "Dec 23, 04:44:40 UTC"])
+def test_legacy_market_time_matches_new_poll_when_eastern_day_differs(label):
+    tip = datetime(2026, 12, 23, 3, 30, tzinfo=UTC)
+    capture = datetime(2026, 12, 23, 4, 44, 40, tzinfo=UTC)
+    assert cached_market_stamp(label, tip) == eastern_stamp(capture) == "Dec 22, 11:44:40 PM EST"
+    assert (
+        cached_market_stamp("00:05:00 UTC", datetime(2026, 7, 3, 23, tzinfo=UTC))
+        == "Jul 3, 8:05:00 PM EDT"
+    )
 
 
 def test_nfl_first_half_drives_exclude_second_half_and_handle_downs():
@@ -260,10 +276,61 @@ def test_season_reference_excludes_selected_game_and_reuses_completed_games(tmp_
         }
 
     monkeypatch.setattr(season, "espn", fake)
+    monkeypatch.setattr(season, "league_table", lambda *a: {"1": {"2PT": ["1.0/1.0", 4]}})
     ref = season.season_rows(s, tmp_path)
     assert ref[0][0] == ref[1][0] == 1
     assert ref[0][1]["2PT", 0] == "1.0/1.0" and ref[1][1]["3PT", 1] == "1.0/1.0"
+    assert ref[0][1]["2PT", 2] == "#4" and ref[1][1]["3PT", 2] == "—"
     assert season.season_rows(s, tmp_path) == ref and hits == ["91"]
+
+
+def test_prior_day_league_ranks_are_full_game_rates_not_volumes(tmp_path, monkeypatch):
+    ids = [str(i) for i in range(1, 31)]
+    cutoff = datetime(2026, 12, 23, 5, tzinfo=UTC)
+
+    def fetch(sport, endpoint, **kw):
+        if endpoint == "teams":
+            return {"sports": [{"leagues": [{"teams": [{"team": {"id": tid}} for tid in ids]}]}]}
+
+        # All teams have one counted prior game; team 1 has one more counted final on the card date.
+        def game(eid, date, kind="standard"):
+            return {
+                "id": eid,
+                "date": date,
+                "competitions": [{"type": {"slug": kind}, "status": {"type": {"completed": True}}}],
+            }
+
+        events = [
+            game("101", "2026-12-21T00:00Z"),
+            game("102", "2026-12-20T00:00Z", "commissioners-cup"),
+        ]
+        if endpoint == "teams/1/schedule":
+            events.append(game("103", "2026-12-23T16:00Z"))
+        return {"season": {"year": 2027, "type": 2}, "events": events}
+
+    def totals(tid, year):
+        full = {k: [8, 20] for k in season.METRICS if k != "TO"}
+        full["TO"] = [12]
+        if tid == "1":
+            return 2, {k: ([10, 16] if k != "TO" else [8]) for k in full}
+        if tid == "2":
+            return 1, {k: ([7, 10] if k != "TO" else [4]) for k in full}
+        return 1, full
+
+    def later(directory, year, eid):
+        assert eid == "103"
+        return {"teams": {"1": [{}, {k: ([3, 6] if k != "TO" else [3]) for k in season.METRICS}]}}
+
+    monkeypatch.setattr(season, "espn", fetch)
+    monkeypatch.setattr(season, "season_totals", totals)
+    monkeypatch.setattr(season, "cached_game", later)
+    result = season.league_table(2027, cutoff, tmp_path)
+    assert result["1"]["FG"] == ["7.0/10.0", 1] == result["2"]["FG"]
+    assert result["3"]["FG"][1] == 3
+    assert result["1"]["TO"] == ["5.0", 2] and result["2"]["TO"] == ["4.0", 1]
+    monkeypatch.setattr(season, "season_totals", lambda *a: pytest.fail("league cache not reused"))
+    assert season.league_table(2027, cutoff, tmp_path) == result
+    assert season.rank_totals({"1": totals("1", 2027)}) == {"1": {}}
 
 
 def test_telegram_button_delivers_card_only_to_requesting_chat(tmp_path, monkeypatch):

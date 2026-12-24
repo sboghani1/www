@@ -42,7 +42,7 @@ def wide_png(report, baseline=None):
         for t in teams
     ]
     stat_h = 122 + 46 * len(report.stats)
-    body_end = top + max(max(panel_heights), stat_h + (315 if nba else 0))
+    body_end = top + max(max(panel_heights), stat_h + (375 if nba else 0))
     width, height = lefts[1] + side_w + 24, body_end + 112
     image = Image.new("RGB", (width, height), "#f5f7fb")
     d = ImageDraw.Draw(image)
@@ -239,30 +239,39 @@ def wide_png(report, baseline=None):
         rule(mid_x, y, mid_w)
         text(mid_x, y + 32, "Season averages · before tip", 27, ink, True)
         if baseline:
+            # Each team has two average columns and one rank, solely for full games.
+            cx = [mid_x + i for i in (124, 221, 306, 400, 497, 582)]
             for i, t in enumerate(teams):
-                text(
-                    mid_x + 245 + 236 * i,
-                    y + 71,
-                    f"{t.abbr} · {baseline[i][0]} games",
-                    21,
-                    ink,
-                    True,
-                    "mm",
-                )
-            text(mid_x, y + 108, "Stat", 19, muted, True)
-            cx = [mid_x + 172, mid_x + 299, mid_x + 426, mid_x + 553]
-            for xx, hd in zip(cx, ("1H", "Game", "1H", "Game")):
-                text(xx, y + 108, hd, 19, muted, True, "mm")
+                box(cx[3 * i] - 44, y + 55, 266, 35, tint(t.color, 0.14), r=6)
+                text(cx[3 * i + 1], y + 73, t.abbr, 22, ink, True, "mm")
+                text(cx[3 * i], y + 120, "1st half", 18, muted, True, "mm")
+                text(cx[3 * i + 1], y + 120, "Full game", 18, muted, True, "mm")
+                text(cx[3 * i + 2], y + 109, "Full game", 17, muted, True, "mm")
+                text(cx[3 * i + 2], y + 131, "rank", 17, muted, True, "mm")
+            text(mid_x, y + 120, "Stat", 19, muted, True)
+            rule(mid_x, y + 149, mid_w)
             for n, k in enumerate(("FG", "3PT", "2PT", "FT", "TO")):
-                yy = y + 142 + n * 31
-                text(mid_x + 4, yy, k, 21, ink, True)
+                yy = y + 169 + n * 32
+                if not n % 2:
+                    box(mid_x, yy - 15, mid_w, 30, "#edf1f5", r=4)
+                text(mid_x + 3, yy, "Turnovers" if k == "TO" else k, 18, ink, True, limit=76)
                 for i, (_, metrics) in enumerate(baseline):
-                    for j in (0, 1):
-                        text(cx[2 * i + j], yy, metrics[k, j], 19, ink, False, "mm", 122)
+                    for j in (0, 1, 2):
+                        text(
+                            cx[3 * i + j], yy, metrics[k, j], 18, ink, j != 0, "mm", 88 if j < 2 else 58
+                        )
             text(
                 mid_x,
-                y + 300,
-                "Made/attempted; (n) = verified games if coverage is partial.",
+                y + 325,
+                "Full game rank: all 30 NBA teams; ties share a rank.",
+                17,
+                muted,
+                limit=mid_w,
+            )
+            text(
+                mid_x,
+                y + 350,
+                "Higher shooting percentage or fewer turnovers per game ranks first.",
                 17,
                 muted,
                 limit=mid_w,
