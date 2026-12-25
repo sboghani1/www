@@ -231,13 +231,58 @@ def test_nba_collector_archive_reads_raw_and_rejects_late_closed_stale(sample, t
     assert obs.book == "Bovada" and obs.choices == cap.choices[2:]
     with pytest.raises(ValueError, match="trustworthy"):
         archived(path, r | {"same_line_as_previous_checkpoint": True}, s, h, NOW)
-    raw["lastModified"] -= 150000
+    raw["lastModified"] += 60000
     write()
-    with pytest.raises(ValueError, match="old"):
+    with pytest.raises(ValueError, match="misdated"):
         archived(path, r, s, h, NOW)
     raw["live"] = False
     with pytest.raises(ValueError, match="matching live"):
         bovada(raw, h, NOW)
+
+
+def test_nba_archive_accepts_bovada_event_last_modified_before_tip(sample, tmp_path):
+    # Bovada stamps an event's lastModified before tip-off and leaves it there
+    # all game, so a genuine halftime poll carries a first-half timestamp.
+    s, _, h, cap = sample
+    raw = raw_event(h, cap)
+    raw["lastModified"] = int((stamp(h.start) - timedelta(minutes=8)).timestamp() * 1000)
+    clock = "20260101T190400Z"
+    path = tmp_path / "captures.jsonl"
+    path.write_text(json.dumps({
+        "espn": {"espn_id": h.event, "period": 2, "state": "in", "status_name": "STATUS_HALFTIME",
+                 "away": {"score": 48}, "home": {"score": 40}},
+        "captured_utc": clock, "checkpoint": "half", "late": False, "bovada_live": True,
+        "bovada_event_id": raw["id"], "same_line_as_previous_checkpoint": False}) + "\n")
+    (tmp_path / "raw").mkdir()
+    (tmp_path / "raw" / f"bovada_{clock}.json.gz").write_bytes(gzip.compress(json.dumps([{
+        "path": [{"link": "/basketball/nba"}], "events": [raw]}]).encode()))
+    r, = archive_rows(path)[h.event]
+    assert archived(path, r, s, h, NOW).choices == cap.choices
+
+
+def test_nfl_watch_accepts_bovada_event_last_modified_before_kickoff(sample, tmp_path, monkeypatch):
+    _, _, _, cap = sample
+    s = load(HERE.parent / "examples/nfl-401873133.json")
+    h = half(s, "nfl", "401873133")
+    cap = replace(cap, at="2026-12-20T19:27:00+00:00")
+    clock = stamp(cap.at)
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return clock
+    monkeypatch.setattr(watch, "datetime", Clock)
+    live = deepcopy(s)
+    c = live["header"]["competitions"][0]
+    c["status"] = {"period": 2, "type": {"state": "in", "name": "STATUS_HALFTIME"}}
+    live["drives"]["previous"].pop()
+    monkeypatch.setattr(watch, "espn", lambda *a, **k: {"events": [{"id": h.event, "status": c["status"]}]})
+    monkeypatch.setattr(watch, "load_summary", lambda *a: live)
+    event = raw_event(h, cap)
+    event["lastModified"] = int((stamp(h.start) - timedelta(minutes=8)).timestamp() * 1000)
+    monkeypatch.setattr(watch, "nfl_events", lambda: [event])
+    st = Store(tmp_path / "watch.db")
+    cards, _ = watch.tick(st, "nfl", "20261220", None)
+    assert len(cards) == 1 and cards == st.available(7, "live", clock.timestamp())
 
 
 def test_nfl_watch_captures_during_break_then_settles(sample, tmp_path, monkeypatch):

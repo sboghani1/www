@@ -1,6 +1,6 @@
 """One slate at a time: consume existing NBA captures or read the free NFL feed."""
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from urllib.error import HTTPError
 
 from .espn import break_window, completed, espn, final_score, get_json, half, halftime, nfl_snapshot, stamp
@@ -66,11 +66,11 @@ def tick(store, sport, date, archive):
                 hits = [e for e in book if matches(e, h)]
                 if len(hits) != 1:
                     raise ValueError("no unique matching live NFL event")
-                # Do not stamp a stale CDN copy as a new halftime offer.
+                # Bovada sets an event's lastModified shortly before tip-off and does not
+                # move it with in-game prices: it only rules out a misdated reply.
                 modified = datetime.fromtimestamp(int(hits[0]["lastModified"]) / 1000, UTC)
-                verify_time(summary, h, modified, now)
-                if abs(observed - modified) > timedelta(seconds=LIVE_SECONDS):
-                    raise ValueError("stale Bovada event")
+                if modified > observed:
+                    raise ValueError("misdated Bovada event")
                 verify_time(summary, h, observed, now)
                 cap = bovada(hits[0], h, observed)
             fresh = (now - stamp(cap.at)).total_seconds() < LIVE_SECONDS

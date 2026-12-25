@@ -190,10 +190,11 @@ def archived(path, row, summary, half, now):
                     continue
                 for event in block["events"]:
                     if event["id"] == row["bovada_event_id"] and matches(event, half):
-                        modified = datetime.fromtimestamp(int(event["lastModified"]) / 1000, UTC)
-                        verify_time(summary, half, modified, now)
+                        # Bovada sets an event's lastModified shortly before tip-off and does
+                        # not move it with in-game prices, so it cannot date a halftime quote.
                         # The collector stamps the poll just before its request.
-                        if not -15 <= (at - modified).total_seconds() <= 120:
-                            raise ValueError("archive contains an old or misdated book response")
+                        modified = datetime.fromtimestamp(int(event["lastModified"]) / 1000, UTC)
+                        if (modified - at).total_seconds() > 15:
+                            raise ValueError("archive contains a misdated book response")
                         return bovada(event, half, at)
     raise ValueError("no matching live event in original archive response")
