@@ -310,7 +310,11 @@ def test_a_refused_address_gets_one_try_through_the_fallback_proxy(
     tmp_path, monkeypatch
 ) -> None:
     """2026-12-22: the bot check held every night from 2 AM to late morning,
-    longer than a run waits, while a second address downloaded at once."""
+    longer than a run waits, while a second address downloaded at once.
+    2026-12-26: the second address was refused at the first bot check while
+    the usual one got through three minutes later, and the day's shut that
+    refusal set left the next night's run without it. So the fallback is
+    tried only once the run can wait no longer."""
     import pytest
 
     from nfl_audio_parser import nba_channel
@@ -318,9 +322,13 @@ def test_a_refused_address_gets_one_try_through_the_fallback_proxy(
     usual, second = "http://127.0.0.1:1", "http://127.0.0.1:2"
     asked: list[str] = []
     working = {second}
+    usual_refusals = [0]
 
     def download_audio(url, directory, proxy):
         asked.append(proxy)
+        if proxy == usual and usual_refusals[0]:
+            usual_refusals[0] -= 1
+            raise RuntimeError(BOT_CHECK)
         if proxy not in working:
             raise RuntimeError(BOT_CHECK)
         return (directory / "source.m4a", datetime(2026, 12, 22, tzinfo=UTC), 205.0)
@@ -330,26 +338,45 @@ def test_a_refused_address_gets_one_try_through_the_fallback_proxy(
     monkeypatch.setattr(nba_channel, "FALLBACK_GAP", 0)
     shut: list[str] = []
     monkeypatch.setattr(nba_channel, "shut_fallback", shut.append)
-    sleeps: list[float] = []
-    runner = _runner(tmp_path, sleeps)
-    runner.fallback_proxy = second
+
+    def runner_with_fallback():
+        sleeps: list[float] = []
+        runner = _runner(tmp_path, sleeps)
+        runner.fallback_proxy = second
+        return runner, sleeps
+
+    waits = list(nba_channel.BOT_CHECK_WAITS)
+
+    # A lasting block: the run waits it out, then one fallback try.
+    runner, sleeps = runner_with_fallback()
     runner.download("https://example.test/v", tmp_path)
-    assert (asked, sleeps, shut) == ([usual, second], [], [])
+    assert asked == [usual] * (len(waits) + 1) + [second]
+    assert (sleeps, shut) == (waits, [])
+
+    # A block that lifts while the run waits never touches the fallback.
+    asked.clear()
+    working.add(usual)
+    usual_refusals[0] = 2
+    runner, sleeps = runner_with_fallback()
+    runner.download("https://example.test/v", tmp_path)
+    assert asked == [usual] * 3
+    assert sleeps == waits[:2]
 
     # The usual address works: the fallback is never touched.
     asked.clear()
-    working.add(usual)
+    runner, sleeps = runner_with_fallback()
     runner.download("https://example.test/v", tmp_path)
-    assert asked == [usual]
+    assert (asked, sleeps) == ([usual], [])
 
-    # Both refused: one fallback try, then the usual waits on the usual address.
+    # Both refused: the usual waits, then one fallback try, which shuts it.
     asked.clear()
     working.clear()
+    runner, sleeps = runner_with_fallback()
     with pytest.raises(RuntimeError, match="not a bot"):
         runner.download("https://example.test/v", tmp_path)
-    assert asked.count(second) == 1
+    assert asked == [usual] * (len(waits) + 1) + [second]
     assert shut == [second]
-    assert sleeps == list(nba_channel.BOT_CHECK_WAITS)
+    assert sleeps == waits
 
     # A fault of the video itself says nothing about the address.
     asked.clear()
@@ -359,9 +386,10 @@ def test_a_refused_address_gets_one_try_through_the_fallback_proxy(
         raise RuntimeError("Unable to download YouTube audio: HTTP Error 404")
 
     monkeypatch.setattr(nba_channel, "download_audio", missing)
+    runner, sleeps = runner_with_fallback()
     with pytest.raises(RuntimeError, match="404"):
         runner.download("https://example.test/v", tmp_path)
-    assert asked == [usual]
+    assert (asked, sleeps) == ([usual], [])
 
 
 def test_scripts_share_the_fallback_one_video_at_a_time(tmp_path, monkeypatch) -> None:

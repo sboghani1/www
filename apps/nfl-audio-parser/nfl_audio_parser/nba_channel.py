@@ -81,12 +81,17 @@ MIN_AUDIO_SHARE = 0.95
 # refuse the stream itself with HTTP 403 (2026-12-19: one minute after a bot
 # check, while every client on both routes stayed blocked); that is the same
 # block and is waited out the same way.
-# Before waiting, each video gets one try through NBA_CHANNEL_FALLBACK_PROXY
-# when that is set: from 2026-12-19 the check held every night from 2 AM to
-# between 8 AM and noon ET, longer than a run can wait. That second address
-# must never be blocked too, so every script goes through
-# ``download_by_fallback``: one video at a time across all of them, a pause in
-# between, and the first refusal there shuts the route for a day.
+# Once a run can wait no longer, each video gets one try through
+# NBA_CHANNEL_FALLBACK_PROXY when that is set: from 2026-12-19 the check held
+# every night from 2 AM to between 8 AM and noon ET, longer than a run can
+# wait. That second address must never be blocked too, so every script goes
+# through ``download_by_fallback``: one video at a time across all of them, a
+# pause in between, and the first refusal there shuts the route for a day.
+# The try comes after the waits, not before them: a block that lifts while
+# the run waits needs no second address, and a try spent on one is a refusal
+# risked for nothing (2026-12-26: the fallback was refused at the first bot
+# check, the usual address got through three minutes later, and the day's
+# shut left the next night's run without its fallback).
 BOT_CHECK_WAITS = (60, 120, 300, 600, 900)
 BOT_CHECK_BUDGET = 2400  # seconds of waiting per run, across all videos
 FALLBACK_PROXY = "http://127.0.0.1:18935"  # the VPS gate; reaches only YouTube
@@ -928,30 +933,30 @@ class Runner:
         self, url: str, directory: Path
     ) -> tuple[Path, datetime, float | None]:
         """``download_audio``; when YouTube refuses the address (its bot
-        check, or the audio stream), one try through the fallback proxy, then
-        waiting the block out on the usual one."""
+        check, or the audio stream), waiting the block out on the usual one,
+        then, when the run can wait no longer, one try through the fallback
+        proxy."""
         waits = iter(BOT_CHECK_WAITS)
-        fallback = self.fallback_proxy
         while True:
             try:
                 return download_audio(url, directory, self.proxy)
             except RuntimeError as error:
-                if fallback and is_passing_block(str(error)):
-                    proxy, fallback = fallback, None
-                    self.log("YouTube refused this address; trying the fallback proxy")
+                if not is_passing_block(str(error)):
+                    raise
+                pause = next(waits, None)
+                if pause is None or pause > self.bot_check_wait_left:
+                    if not self.fallback_proxy:
+                        raise
+                    self.log(
+                        "YouTube still refuses this address; trying the fallback proxy"
+                    )
                     _clear_source(directory)
                     try:
                         return download_by_fallback(
-                            url, directory, proxy, sleep=self.sleep
+                            url, directory, self.fallback_proxy, sleep=self.sleep
                         )
                     except RuntimeError as second:
                         self.log(f"Fallback proxy: {str(second)[-300:]}")
-                pause = next(waits, None)
-                if (
-                    not is_passing_block(str(error))
-                    or pause is None
-                    or pause > self.bot_check_wait_left
-                ):
                     raise
                 kind = (
                     "bot check"
