@@ -80,6 +80,7 @@ class Report:
     notes: list = field(default_factory=list)
     total: str = UNAVAILABLE
     market_stamp: str = ""
+    market_source: str = "DraftKings via ESPN"
 
 
 def active(status):

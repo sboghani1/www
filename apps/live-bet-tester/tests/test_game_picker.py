@@ -425,3 +425,81 @@ def test_unverified_or_partial_spread_is_not_shareable():
     for value in ("—", "-3.5 (-110)", "-2.5", "-2.5 (+1)"):
         report.teams[1].spread = value
         assert game_picker.halftime_poll_text(report) is None
+
+
+def bovada_feed(away="+3.5", home="-3.5"):
+    def outcome(kind, line, price):
+        return {"type": kind, "status": "O", "price": {"handicap": line, "american": price}}
+    event = {
+        "id": "777", "live": True, "type": "GAMEEVENT", "status": "O",
+        "startTime": int(datetime(2026, 12, 23, 21, tzinfo=UTC).timestamp() * 1000),
+        "competitors": [{"home": False, "name": "Team 1"}, {"home": True, "name": "Team 2"}],
+        "displayGroups": [{"description": "Game Lines", "markets": [
+            {"description": "Point Spread", "status": "O", "period": {"abbreviation": "G"},
+             "outcomes": [outcome("A", away, "-115"), outcome("H", home, "-105")]},
+            {"description": "Total", "status": "O", "period": {"abbreviation": "G"},
+             "outcomes": [outcome("O", "210.5", "-110"), outcome("U", "210.5", "-110")]},
+            {"description": "Point Spread", "status": "O", "period": {"abbreviation": "2H"},
+             "outcomes": [outcome("A", "+9.5", "-110"), outcome("H", "-9.5", "-110")]},
+        ]}],
+    }
+    return [{"path": [{"link": "/basketball/nba"}], "events": [event]}]
+
+
+def dk_off(s):
+    s["pickcenter"][0]["pointSpread"] = {"away": {"live": {"odds": "OFF"}}, "home": {"live": {"odds": "OFF"}}}
+    return s
+
+
+def test_dk_off_at_halftime_falls_back_to_labelled_bovada_live_line(tmp_path, monkeypatch):
+    s = dk_off(snapshot())
+    monkeypatch.setattr(game_picker, "espn", lambda *a, **kw: s)
+    monkeypatch.setattr(game_picker, "season_rows", lambda *a: [])
+    monkeypatch.setattr(game_picker, "get_json", lambda *a, **kw: bovada_feed())
+    _, _, poll = game_picker.first_half_card("nba", "123", tmp_path)
+    assert poll.options == ("Option 1 - Team 1 +3.5 (-115)", "Option 2 - Team 2 -3.5 (-105)")
+    saved = json.loads((tmp_path / "nba-123-half.json").read_text())
+    assert saved["market_source"] == "Bovada live" and saved["total"].startswith("210.5")
+    assert poll.description == f"Halftime: T1 2, T2 3. Bovada live · {saved['market_stamp']}. You can change your vote."
+    # A Bovada game that does not match both teams is never used.
+    feed = bovada_feed()
+    feed[0]["events"][0]["competitors"][1]["name"] = "Other Team"
+    monkeypatch.setattr(game_picker, "get_json", lambda *a, **kw: feed)
+    (tmp_path / "nba-123-half.json").unlink()
+    assert game_picker.first_half_card("nba", "123", tmp_path)[2] is None
+
+
+def test_blank_halftime_refresh_keeps_line_already_captured_this_break(tmp_path, monkeypatch):
+    s = snapshot()
+    monkeypatch.setattr(game_picker, "espn", lambda *a, **kw: s)
+    monkeypatch.setattr(game_picker, "season_rows", lambda *a: [])
+    _, _, first = game_picker.first_half_card("nba", "123", tmp_path)
+    dk_off(s)
+
+    def refused(*a, **kw):
+        raise OSError("Bovada unavailable")
+    monkeypatch.setattr(game_picker, "get_json", refused)
+    _, _, again = game_picker.first_half_card("nba", "123", tmp_path)
+    assert again == first and json.loads((tmp_path / "nba-123-half.json").read_text())["market_stamp"]
+
+
+def test_freezer_saves_halftime_games_without_a_tap(tmp_path, monkeypatch):
+    s = snapshot()
+    board = {"events": [
+        {"id": "123", "status": status(2, "STATUS_HALFTIME")},
+        {"id": "124", "status": status(3)},
+        {"id": "125", "status": status(0, "STATUS_SCHEDULED", "pre")},
+    ]}
+    summaries = []
+
+    def fake(sport, endpoint, **kw):
+        if endpoint == "scoreboard":
+            return board if sport == "nba" else {"events": []}
+        summaries.append(kw["event"])
+        return s
+    monkeypatch.setattr(game_picker, "espn", fake)
+    assert game_picker.freeze_halftime(tmp_path, NOW) is True
+    assert summaries == ["123"]
+    assert json.loads((tmp_path / "nba-123-half.json").read_text())["teams"][0]["spread"] == "+2.5 (-110)"
+    board["events"] = [{"id": "125", "status": status(4, "STATUS_FINAL", "post")}]
+    assert game_picker.freeze_halftime(tmp_path, NOW) is False

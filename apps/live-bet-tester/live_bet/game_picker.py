@@ -7,14 +7,19 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
-from .espn import SPORTS, espn, halftime, nfl_snapshot, plays, sides, stamp
-from .first_half import EASTERN, Report, Side, active, cached_market_stamp, project
+from .espn import SPORTS, espn, get_json, halftime, nfl_snapshot, plays, sides, stamp
+from .first_half import EASTERN, Report, Side, active, cached_market_stamp, eastern_stamp, project
+from .markets import bovada, matches
 from .season import season_rows, write_json
 from .wide_card import wide_png
 
 log = logging.getLogger(__name__)
 FEED_ERRORS = (OSError, ValueError, IndexError, KeyError)
+BOVADA = "https://www.bovada.lv/services/sports/event/v2/events/A/description/"
+# The league path is often empty on Bovada's CDN; the sport feed carries every league.
+BOVADA_FEEDS = {"nfl": ("football", "/football/nfl"), "nba": ("basketball", "/basketball/nba")}
 
 
 @dataclass(frozen=True)
@@ -44,7 +49,7 @@ def halftime_poll_text(report):
     return PollText(
         f"{away.name} at {home.name} · Which full-game spread would you take at halftime?",
         f"Halftime: {away.abbr} {away.points}, {home.abbr} {home.points}. "
-        f"DraftKings via ESPN · {report.market_stamp}. You can change your vote.",
+        f"{report.market_source} · {report.market_stamp}. You can change your vote.",
         (f"Option 1 - {away.name} {away.spread}", f"Option 2 - {home.name} {home.spread}"),
     )
 
@@ -83,7 +88,49 @@ def live_games(now=None):
     return sorted(found.values(), key=lambda g: (g.start, g.sport, g.event)), warnings
 
 
-def first_half_card(sport, event, cache_dir: Path):
+def bovada_halftime(report, summary, observed):
+    """Bovada's live full-game spread/total, when DraftKings has no open line on ESPN at halftime."""
+    path, league = BOVADA_FEEDS[report.sport]
+    blocks = get_json(BOVADA + path, lang="en", liveOnly="true")
+    if not isinstance(blocks, list):
+        raise ValueError("unexpected Bovada response; expected league blocks")
+    comp = summary["header"]["competitions"][0]
+    game = SimpleNamespace(names=tuple(c["team"]["displayName"] for c in sides(comp)), start=comp["date"])
+    hits = [e for b in blocks if b["path"][0]["link"] == league for e in b["events"] if matches(e, game)]
+    if len(hits) != 1:
+        raise ValueError("no unique matching live Bovada event")
+    choices = {(c.market, c.side): c for c in bovada(hits[0], game, observed).choices if c.period == "game"}
+    if ("spread", "away") not in choices and ("total", "over") not in choices:
+        raise ValueError("no open Bovada full-game spread or total")
+    if ("spread", "away") in choices:
+        for team, side in zip(report.teams, ("away", "home")):
+            c = choices["spread", side]
+            team.spread = f"{c.line:+g} ({c.price:+d})"
+    if ("total", "over") in choices:
+        o, u = choices["total", "over"], choices["total", "under"]
+        report.total = f"{o.line:g}   Over {o.price:+d} / Under {u.price:+d}"
+    report.market_stamp, report.market_source = eastern_stamp(observed), "Bovada live"
+
+
+def frozen_break(frozen: Path, report):
+    """The saved halftime report for this very break (same game, teams and Q1/Q2), if any."""
+    if not frozen.exists():
+        return None
+    data = json.loads(frozen.read_text())
+    data["teams"] = [Side(**t) for t in data["teams"]]
+    saved = Report(**data)
+    if (
+        saved.sport == report.sport
+        and saved.event == report.event
+        and saved.phase == "Halftime"
+        and [(t.id, t.q1, t.q2) for t in saved.teams] == [(t.id, t.q1, t.q2) for t in report.teams]
+    ):
+        return saved
+    return None
+
+
+def halftime_snapshot(sport, event, cache_dir: Path):
+    """Project the first half; at the break, freeze it with the best verified halftime line."""
     if sport not in SPORTS or not re.fullmatch("[0-9]{1,18}", event):
         raise ValueError("Invalid sport or ESPN game ID.")
     s = espn(sport, "summary", event=event)
@@ -94,17 +141,24 @@ def first_half_card(sport, event, cache_dir: Path):
     frozen = cache_dir / f"{sport}-{event}-half.json"
     at_break = halftime(c["status"]) and not any(p["period"]["number"] > 2 for p in plays(s, sport))
     if at_break:
+        if not report.market_stamp:
+            # DraftKings often shows its live line as OFF for part of the break.
+            try:
+                bovada_halftime(report, s, now)
+            except FEED_ERRORS as exc:
+                log.info("%s %s: no Bovada halftime line: %s", sport.upper(), event, exc)
+        if not report.market_stamp:
+            # Never replace a line already captured during this break with a blank one.
+            saved = frozen_break(frozen, report)
+            if saved and saved.market_stamp:
+                for t, old in zip(report.teams, saved.teams):
+                    t.spread = old.spread
+                report.total, report.market_stamp = saved.total, saved.market_stamp
+                report.market_source = saved.market_source
         write_json(frozen, asdict(report))
-    elif c["status"]["period"] > 2 and frozen.exists():
-        data = json.loads(frozen.read_text())
-        data["teams"] = [Side(**t) for t in data["teams"]]
-        saved = Report(**data)
-        if (
-            saved.sport == sport
-            and saved.event == event
-            and saved.phase == "Halftime"
-            and [(t.id, t.q1, t.q2) for t in saved.teams] == [(t.id, t.q1, t.q2) for t in report.teams]
-        ):
+    elif c["status"]["period"] > 2:
+        saved = frozen_break(frozen, report)
+        if saved:
             saved.market_stamp = cached_market_stamp(saved.market_stamp, stamp(c["date"]))
             # A partial halftime feed can contain a genuine quote but not the
             # players yet. Retain verified fields without hiding useful Q1/Q2 reconstruction.
@@ -125,6 +179,38 @@ def first_half_card(sport, event, cache_dir: Path):
                     for label, a, b in saved.stats
                 ]
             report = saved
+    return s, report
+
+
+def freeze_halftime(cache_dir: Path, now=None):
+    """Freeze every game now at halftime, so a card opened later in the game keeps its line.
+    Returns whether any game is in progress (the caller polls faster then)."""
+    now = (now or datetime.now(UTC)).astimezone(EASTERN)
+    dates = [now.date()] if now.hour >= 6 else [now.date() - timedelta(days=1), now.date()]
+    busy = False
+    for sport in SPORTS:
+        for date in dates:
+            try:
+                events = espn(sport, "scoreboard", dates=date.strftime("%Y%m%d"))["events"]
+            except FEED_ERRORS as exc:
+                log.warning("Halftime freeze scoreboard %s %s: %s", sport, date, exc)
+                continue
+            for e in events:
+                busy = busy or active(e["status"])
+                if not halftime(e["status"]):
+                    continue
+                try:
+                    _, report = halftime_snapshot(sport, e["id"], cache_dir)
+                    log.info("Halftime %s %s: %s %s", sport.upper(), e["id"],
+                             report.market_source if report.market_stamp else "no line",
+                             [t.spread for t in report.teams])
+                except FEED_ERRORS as exc:
+                    log.warning("Halftime freeze %s %s: %s", sport.upper(), e["id"], exc)
+    return busy
+
+
+def first_half_card(sport, event, cache_dir: Path):
+    s, report = halftime_snapshot(sport, event, cache_dir)
     baseline = None
     if sport == "nba":
         try:

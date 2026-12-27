@@ -188,7 +188,7 @@ def wide_png(report, baseline=None):
     text(
         mid_x,
         186,
-        ("DraftKings via ESPN · " + report.market_stamp)
+        (report.market_source + " · " + report.market_stamp)
         if report.market_stamp
         else "No verified halftime market captured",
         20,

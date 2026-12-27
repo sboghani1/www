@@ -17,7 +17,7 @@ from telegram.helpers import create_deep_linked_url
 from .card import png, prompt
 from .espn import halftime
 from .first_half import NotPlaying
-from .game_picker import FEED_ERRORS, first_half_card, live_games
+from .game_picker import FEED_ERRORS, first_half_card, freeze_halftime, live_games
 from .keychain import configured_token
 from .watch import load_summary
 
@@ -119,6 +119,17 @@ async def post_native_poll(store, bot, owner, target, game, digest, media, quest
     return msg.message_id
 
 
+async def halftime_freezer(cache_dir, busy_s=60, idle_s=300):
+    """Freeze each game's halftime line even when nobody opens its card during the break."""
+    while True:
+        try:
+            busy = await asyncio.to_thread(freeze_halftime, cache_dir)
+        except Exception:  # Never let one bad feed reply stop the loop.
+            logging.exception("Halftime freezer pass failed")
+            busy = True
+        await asyncio.sleep(busy_s if busy else idle_s)
+
+
 def picker_photo_keyboard(title, *, eligible):
     action = "review" if eligible else "missing"
     return InlineKeyboardMarkup([[InlineKeyboardButton(f"Send to {title}", callback_data=f"pollshare:{action}")],
@@ -205,6 +216,7 @@ def configured_app(store, send_practice=None, refresh_group=None):
                 logging.warning("Group keyboard refresh not confirmed: %s; continuing polling.", exc)
             else:
                 print("Existing group keyboard refreshed; no new photo sent.", flush=True)
+        app.create_task(halftime_freezer(store.path.parent / "first-half-cache"), name="halftime-freezer")
 
     async def picker_allowed(update, context):
         if allowed(update, user):

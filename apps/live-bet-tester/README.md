@@ -32,7 +32,12 @@ event's matching halftime observation, or rebuilds Q1/Q2 from the play log
 and official quarter scores. It does not show later scores or use a later
 player box or sportsbook price as halftime data. Rebuilt player lines are
 labeled as such; missing or unverifiable fields are shown as unavailable.
-The picker is on demand, not a background halftime watcher.
+The card itself is on demand. While games are in progress, the running bot also
+freezes every game's halftime snapshot once a minute during the break, so a card
+first opened in Q3/Q4 still carries the halftime line. When DraftKings shows its
+live line as OFF on ESPN, the snapshot uses Bovada's live full-game spread/total
+for the same matchup instead, labeled **Bovada live** on the card and poll. A
+refresh that finds no line never replaces one already captured during that break.
 
 NBA side panels show starters and bench players with minutes, points, rebounds,
 assists, shooting splits, and turnovers. NBA season averages are through the
