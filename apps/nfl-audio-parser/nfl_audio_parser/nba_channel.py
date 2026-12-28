@@ -81,28 +81,16 @@ MIN_AUDIO_SHARE = 0.95
 # refuse the stream itself with HTTP 403 (2026-12-19: one minute after a bot
 # check, while every client on both routes stayed blocked); that is the same
 # block and is waited out the same way.
-# Once a run can wait no longer, each video gets one try through
-# NBA_CHANNEL_FALLBACK_PROXY when that is set: from 2026-12-19 the check held
-# every night from 2 AM to between 8 AM and noon ET, longer than a run can
-# wait. That second address must never be blocked too, so every script goes
-# through ``download_by_fallback``: one video at a time across all of them, a
-# pause in between, and the first refusal there shuts the route for a day.
-# The try comes after the waits, not before them: a block that lifts while
-# the run waits needs no second address, and a try spent on one is a refusal
-# risked for nothing (2026-12-26: the fallback was refused at the first bot
-# check, the usual address got through three minutes later, and the day's
-# shut left the next night's run without its fallback).
+# When the block outlasts the run, the next timer run tries again. There is no
+# second route: one was tried 2026-12-22 to 12-27 and dropped once YouTube
+# began refusing that address too.
 BOT_CHECK_WAITS = (60, 120, 300, 600, 900)
 BOT_CHECK_BUDGET = 2400  # seconds of waiting per run, across all videos
-FALLBACK_PROXY = "http://127.0.0.1:18935"  # the VPS gate; reaches only YouTube
-FALLBACK_LOCK = Path("/var/lib/decision-helper-bot/youtube-fallback.lock")
-FALLBACK_GAP = 60  # seconds between two videos on the fallback
 # yt-dlp's command line retries a stalled or dropped audio download 10 times,
-# but called from Python it retries none (``retries`` unset means 0): one 20 s
-# read timeout on the fallback route (2026-12-23) spent that video's only try
-# there for the run. A retry asks the same stream again from where it stopped,
-# not the video page, so it spends no video of the gate's budget; a 403 on the
-# stream is still not retried (it is the block, handled above).
+# but called from Python it retries none (``retries`` unset means 0), so one
+# 20 s read timeout failed the video (2026-12-23). A retry asks the same stream
+# again from where it stopped, not the video page; a 403 on the stream is still
+# not retried (it is the block, handled above).
 DOWNLOAD_RETRIES = 3
 SOCKET_TIMEOUT = 20  # seconds; yt-dlp's own default, named so tests can shorten it
 PRIVATE_AVAILABILITY = {"subscriber_only", "premium_only", "needs_auth"}
@@ -287,68 +275,6 @@ def download_audio(
         datetime.fromtimestamp(int(published), UTC),
         float(reported) if isinstance(reported, (int, float)) and reported > 0 else None,
     )
-
-
-def download_by_fallback(
-    url: str,
-    directory: Path,
-    proxy: str,
-    details: dict[str, Any] | None = None,
-    *,
-    lock_path: Path | None = None,
-    sleep: Callable[[float], None] = time.sleep,
-) -> tuple[Path, datetime, float | None]:
-    """``download_audio`` through the fallback, gently: one video at a time
-    across every script on the box, ``FALLBACK_GAP`` between two, and when
-    YouTube refuses this address too, the gate is told to shut for a day."""
-    with (lock_path or FALLBACK_LOCK).open("a+") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        lock.seek(0)
-        try:
-            pause = float(lock.read() or 0) + FALLBACK_GAP - time.time()
-        except ValueError:
-            pause = FALLBACK_GAP
-        if pause > 0:
-            sleep(min(pause, FALLBACK_GAP))
-        try:
-            extra = () if details is None else (details,)
-            return download_audio(url, directory, proxy, *extra)
-        except RuntimeError as error:
-            if is_passing_block(str(error)) or "http error 429" in str(error).casefold():
-                shut_fallback(proxy)
-            raise
-        finally:
-            lock.truncate(0)
-            lock.write(str(time.time()))
-
-
-def shut_fallback(proxy: str) -> None:
-    """Tell the gate YouTube refused its address (it then stays shut)."""
-    request = urllib.request.Request(proxy.rstrip("/") + "/blocked", data=b"", method="POST")
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    try:
-        opener.open(request, timeout=10).close()
-    except OSError:
-        pass  # no gate there: nothing to shut
-
-
-def download_with_fallback(
-    url: str,
-    directory: Path,
-    proxy: str | None,
-    details: dict[str, Any] | None = None,
-) -> tuple[Path, datetime, float | None]:
-    """For scripts run by hand: the usual proxy, then, only if YouTube refuses
-    it, the fallback. Safe to call from several threads."""
-    try:
-        extra = () if details is None else (details,)
-        return download_audio(url, directory, proxy, *extra)
-    except RuntimeError as error:
-        if not is_passing_block(str(error)):
-            raise
-    _clear_source(directory)
-    fallback = os.getenv("NBA_CHANNEL_FALLBACK_PROXY", "").strip() or FALLBACK_PROXY
-    return download_by_fallback(url, directory, fallback, details)
 
 
 def _clear_source(directory: Path) -> None:
@@ -865,7 +791,6 @@ class Runner:
         state_path: Path,
         store_binary: Path,
         proxy: str | None,
-        fallback_proxy: str | None = None,
         claude_binary: str,
         claude_model: str,
         config_path: Path = DEFAULT_CONFIG,
@@ -877,7 +802,6 @@ class Runner:
         self.state_path = state_path
         self.store_binary = store_binary
         self.proxy = proxy
-        self.fallback_proxy = fallback_proxy
         self.claude_binary = claude_binary
         self.claude_model = claude_model
         self.config_path = config_path
@@ -933,30 +857,18 @@ class Runner:
         self, url: str, directory: Path
     ) -> tuple[Path, datetime, float | None]:
         """``download_audio``; when YouTube refuses the address (its bot
-        check, or the audio stream), waiting the block out on the usual one,
-        then, when the run can wait no longer, one try through the fallback
-        proxy."""
+        check, or the audio stream), waiting the block out."""
         waits = iter(BOT_CHECK_WAITS)
         while True:
             try:
                 return download_audio(url, directory, self.proxy)
             except RuntimeError as error:
-                if not is_passing_block(str(error)):
-                    raise
                 pause = next(waits, None)
-                if pause is None or pause > self.bot_check_wait_left:
-                    if not self.fallback_proxy:
-                        raise
-                    self.log(
-                        "YouTube still refuses this address; trying the fallback proxy"
-                    )
-                    _clear_source(directory)
-                    try:
-                        return download_by_fallback(
-                            url, directory, self.fallback_proxy, sleep=self.sleep
-                        )
-                    except RuntimeError as second:
-                        self.log(f"Fallback proxy: {str(second)[-300:]}")
+                if (
+                    not is_passing_block(str(error))
+                    or pause is None
+                    or pause > self.bot_check_wait_left
+                ):
                     raise
                 kind = (
                     "bot check"
@@ -1096,8 +1008,6 @@ def main(argv: list[str] | None = None) -> int:
                     state_path=args.state,
                     store_binary=args.store_binary,
                     proxy=os.getenv("NBA_CHANNEL_PROXY", "").strip() or None,
-                    fallback_proxy=os.getenv("NBA_CHANNEL_FALLBACK_PROXY", "").strip()
-                    or None,
                     claude_binary=os.getenv("CLAUDE_BINARY", DEFAULT_CLAUDE_BINARY),
                     claude_model=os.getenv("NBA_CHANNEL_CLAUDE_MODEL", DEFAULT_CLAUDE_MODEL),
                     dry_run=args.dry_run,
