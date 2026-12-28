@@ -7,7 +7,8 @@ against the migrated index, independently refreshes the public two-chamber
 [archive](https://huggingface.co/datasets/austin-starks/congressional-stock-trades),
 and checks qualifying new House rows against their original PDF. Senate archive rows
 remain unverified leads. Weekly membership and Capitol Signals checks retry after a
-missed Monday. Reporting delays mean even a daily check is not a live trade feed.
+missed Monday; a Capitol Signals release not yet posted is partial coverage for
+72 hours into its week, then a source error. Reporting delays mean even a daily check is not a live trade feed.
 
 ## Private state
 

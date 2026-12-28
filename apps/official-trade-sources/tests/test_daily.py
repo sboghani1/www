@@ -98,6 +98,16 @@ class DailyTests(unittest.TestCase):
             _, _, errors = house.process_pending(self.db, self.root)
             self.assertEqual([i["url"] for i in errors], [URL])
 
+    def test_weekly_release_not_posted_yet_waits_then_escalates(self):
+        page = b'<a href="/data/2026-W52/trades.jsonl">'
+        eastern = timezone(timedelta(hours=-5))
+        with patch.object(weekly, "fetch", return_value=page):
+            report = weekly.signals(self.db, "2026-W53", now=datetime(2026, 12, 28, 10, 30, tzinfo=eastern))
+            self.assertEqual((report["status"], report["latest"]), (weekly.AWAITING, "2026-W52"))
+            self.assertIsNone(archive.get(self.db, "signals_week"))
+            with self.assertRaisesRegex(ValueError, "2026-W53 not posted"):
+                weekly.signals(self.db, "2026-W53", now=datetime(2026, 12, 31, 10, 30, tzinfo=eastern))
+
     def test_ambiguous_and_nontrade_never_count(self):
         for asset, amount, action, expected in [
             ("Example ETF [ST]", "$1,001 - $15,000", "P", "outside"),

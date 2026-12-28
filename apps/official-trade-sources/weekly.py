@@ -5,12 +5,18 @@ import re
 import sqlite3
 import unicodedata
 import xml.etree.ElementTree as ET
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from archive_live import encode, fetch, get, put
 
 HOUSE = "https://clerk.house.gov/xml/lists/MemberData.xml"
 SENATE = "https://www.senate.gov/general/contact_information/senators_cfm.xml"
 SIGNALS = "https://capitolsignals.org"
+AWAITING = "awaiting release"
+# Like an indexed PDF that is not yet published: a week's release that is late
+# is retried every run and escalates to a source error 72 hours into the week.
+RELEASE_GRACE = timedelta(hours=72)
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS member(bio TEXT PRIMARY KEY, chamber TEXT, seat TEXT, name TEXT, short_name TEXT);
 CREATE TABLE IF NOT EXISTS weekly_gap(week TEXT, source_id TEXT, body TEXT, PRIMARY KEY(week,source_id,body));
@@ -45,11 +51,16 @@ def rosters(db: sqlite3.Connection, week: str) -> int:
     return db.execute("SELECT count(*) FROM member").fetchone()[0]
 
 
-def signals(db: sqlite3.Connection, week: str) -> dict:
+def signals(db: sqlite3.Connection, week: str, now: datetime | None = None) -> dict:
     if get(db, "signals_week") == week:
         return {"status": "already compared", "week": week}
     page = fetch(SIGNALS + "/data/").decode()
     weeks = re.findall(r'href="/data/(\d{4}-W\d{2})/trades\.jsonl"', page)
+    eastern = ZoneInfo("America/New_York")
+    year, number = (int(part) for part in week.split("-W"))
+    started = datetime.combine(date.fromisocalendar(year, number, 1), datetime.min.time(), eastern)
+    if weeks and max(weeks) < week and (now or datetime.now(eastern)) - started < RELEASE_GRACE:
+        return {"status": AWAITING, "week": week, "latest": max(weeks)}
     if not weeks or max(weeks) != week:
         raise ValueError(f"Weekly release for {week} not posted; latest {max(weeks, default='unknown')}")
     if not get(db, "feed_checked"):

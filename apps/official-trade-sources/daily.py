@@ -92,7 +92,8 @@ def run(db, state: Path, seed: Path) -> dict:
     report["unverified_leads"], report["archive_corrections"] = lead_changes(db, cursor)
     report["pending_originals"] = db.execute("SELECT count(*) FROM house_doc WHERE state='pending'").fetchone()[0]
     report["ok"] = not errors
-    report["coverage"] = "partial" if errors or report["pending_originals"] else "checked"
+    awaiting = report.get("weekly", {}).get("status") == weekly.AWAITING
+    report["coverage"] = "partial" if errors or report["pending_originals"] or awaiting else "checked"
     with db:
         db.execute("INSERT INTO runs(started,finished,ok,report) VALUES(?,?,?,?)",
                    (started, archive.now(), not errors, archive.encode(report)))
