@@ -86,6 +86,13 @@ MIN_AUDIO_SHARE = 0.95
 # began refusing that address too.
 BOT_CHECK_WAITS = (60, 120, 300, 600, 900)
 BOT_CHECK_BUDGET = 2400  # seconds of waiting per run, across all videos
+# A block that outlasts the run fails it only once no later run can still
+# bring the show in. Overnight the block has usually lifted by the noon run
+# (2026-12-19 to 12-28: the 2 and 8 AM runs failed most days and the noon
+# run got the show), so until noon on the show's own day a lasting block is
+# "deferred": the video stays pending, the run exits 0, and the noon or a
+# later run that is still blocked fails as before.
+BLOCK_DEFER_UNTIL_HOUR = 12  # ET, on the show's slate date
 # yt-dlp's command line retries a stalled or dropped audio download 10 times,
 # but called from Python it retries none (``retries`` unset means 0), so one
 # 20 s read timeout failed the video (2026-12-23). A retry asks the same stream
@@ -797,6 +804,7 @@ class Runner:
         dry_run: bool = False,
         log: Callable[[str], None] = lambda line: print(line, flush=True),
         sleep: Callable[[float], None] = time.sleep,
+        now: Callable[[], datetime] = lambda: datetime.now(EASTERN),
     ) -> None:
         self.channel = channel
         self.state_path = state_path
@@ -808,6 +816,7 @@ class Runner:
         self.dry_run = dry_run
         self.log = log
         self.sleep = sleep
+        self.now = now
         self.bot_check_wait_left = BOT_CHECK_BUDGET
         self.state: dict[str, dict[str, Any]] = (
             json.loads(state_path.read_text(encoding="utf-8"))
@@ -837,6 +846,12 @@ class Runner:
             **details,
         }
         self.save()
+
+    def block_can_wait(self, candidate: Candidate) -> bool:
+        """True while a later run can still bring the show in after a lasting
+        YouTube block: before ``BLOCK_DEFER_UNTIL_HOUR`` ET on its slate date."""
+        now = self.now().astimezone(EASTERN)
+        return (now.date(), now.hour) < (candidate.title_date, BLOCK_DEFER_UNTIL_HOUR)
 
     def pending(self, since: date, until: date, scan: int) -> list[Candidate]:
         today = datetime.now(EASTERN).date()
@@ -934,13 +949,17 @@ class Runner:
             message = str(error)
             if self.proxy:
                 message = message.replace(self.proxy, "<proxy>")
+            blocked = is_passing_block(message)
             self.mark(
                 candidate,
                 "failed",
-                spend_attempt=not is_passing_block(message),
+                spend_attempt=not blocked,
                 error=message[-500:],
             )
-            return {"status": "failed", "error": message[-500:]}
+            status = (
+                "deferred" if blocked and self.block_can_wait(candidate) else "failed"
+            )
+            return {"status": status, "error": message[-500:]}
         finally:
             if transcript_id:
                 try:

@@ -407,6 +407,63 @@ def test_a_bot_check_failure_does_not_use_up_the_videos_attempts(
     assert runner.state["h"]["attempts"] == 1
 
 
+def test_a_lasting_block_is_deferred_while_a_later_run_can_still_get_the_show(
+    tmp_path, monkeypatch
+) -> None:
+    from nfl_audio_parser import nba_channel
+
+    def blocked(url, directory, proxy):
+        raise RuntimeError(BOT_CHECK)
+
+    def broken(url, directory, proxy):
+        raise RuntimeError("Unable to download YouTube audio: HTTP Error 404")
+
+    def candidate(day: date):
+        return nba_channel.Candidate(
+            url="https://example.test/v",
+            reference_hash=day.isoformat(),
+            title="t",
+            title_date=day,
+            pickers=("a",),
+            program_name="p",
+        )
+
+    def status_at(hour: int, minute: int, slate: date) -> str:
+        runner = _runner(tmp_path, [])
+        runner.bot_check_wait_left = 0  # the block outlasted the run's waits
+        runner.now = lambda: datetime(
+            2026, 12, 28, hour, minute, tzinfo=nba_channel.EASTERN
+        )
+        return runner.process(candidate(slate))["status"]
+
+    show_day = date(2026, 12, 28)
+    monkeypatch.setattr(nba_channel, "download_audio", blocked)
+    # the 2 and 8 AM runs: the noon run can still bring today's show in
+    assert status_at(2, 35, show_day) == "deferred"
+    assert status_at(8, 35, show_day) == "deferred"
+    # tomorrow's show, blocked tonight: tomorrow's runs still come first
+    assert status_at(19, 35, date(2026, 12, 29)) == "deferred"
+    # the noon run and later: no run left that can still help
+    assert status_at(12, 35, show_day) == "failed"
+    assert status_at(16, 35, show_day) == "failed"
+    assert status_at(2, 35, date(2026, 12, 27)) == "failed"
+    # a deferred video stays pending without spending an attempt
+    runner = _runner(tmp_path, [])
+    assert runner.state[show_day.isoformat()]["attempts"] == 0
+    # any other error fails the run at once, whatever the hour
+    monkeypatch.setattr(nba_channel, "download_audio", broken)
+    assert status_at(2, 35, show_day) == "failed"
+
+    # a deferred video leaves the run green; a failed one still fails it
+    monkeypatch.setenv("NBA_CHANNEL_LOCK", str(tmp_path / "lock"))
+    monkeypatch.setattr(nba_channel, "export_picks", lambda *args: {})
+    for status, code in (("deferred", 0), ("failed", 1)):
+        monkeypatch.setattr(
+            nba_channel.Runner, "run", lambda self, *args, s=status: [{"status": s}]
+        )
+        assert nba_channel.main(["--state", str(tmp_path / "s.json"), "run"]) == code
+
+
 MEDIA_REFUSED = (
     "Unable to download YouTube audio: ERROR: unable to download video data: "
     "HTTP Error 403: Forbidden"
