@@ -14,6 +14,7 @@ from live_bet import bot as bot_module
 from live_bet import game_picker, season
 from live_bet.first_half import PLAYER_KEYS, NotPlaying, cached_market_stamp, eastern_stamp, project
 from live_bet.store import Store
+from live_bet.wide_card import wide_png
 
 NOW = datetime(2026, 12, 23, 23, 15, tzinfo=UTC)
 
@@ -503,3 +504,41 @@ def test_freezer_saves_halftime_games_without_a_tap(tmp_path, monkeypatch):
     assert json.loads((tmp_path / "nba-123-half.json").read_text())["teams"][0]["spread"] == "+2.5 (-110)"
     board["events"] = [{"id": "125", "status": status(4, "STATUS_FINAL", "post")}]
     assert game_picker.freeze_halftime(tmp_path, NOW) is False
+
+
+def with_close(s, away, home):
+    spread = s["pickcenter"][0]["pointSpread"]
+    for side, line in (("away", away), ("home", home)):
+        spread[side].update(close={"line": line, "odds": "-105"}, open={"line": "+99", "odds": "-110"})
+    return s
+
+
+def test_poll_and_card_name_the_pregame_favorite(tmp_path, monkeypatch):
+    s = with_close(snapshot(), "+7.5", "-7.5")
+    monkeypatch.setattr(game_picker, "espn", lambda *a, **k: s)
+    monkeypatch.setattr(game_picker, "season_rows", lambda *a: None)
+    drawn = []
+    monkeypatch.setattr(game_picker, "wide_png", lambda *a: drawn.append(a) or b"png")
+    _, _, poll = game_picker.first_half_card("nba", "123", tmp_path)
+    assert poll.description.startswith("Halftime: T1 2, T2 3. Closing line: Team 2 -7.5. DraftKings via ESPN · ")
+    assert poll.options == ("Option 1 - Team 1 +2.5 (-110)", "Option 2 - Team 2 -2.5 (-110)")
+    assert drawn[0][2] == (7.5, -7.5)  # the close, never the live or opening line
+
+    report = project(s, "nba", "123", NOW)
+    report.market_source = "Bovada live"
+    assert "Closing line: Team 2 -7.5 (DraftKings). Bovada live" in game_picker.halftime_poll_text(
+        report, (7.5, -7.5)).description
+    plain, marked = (Image.open(BytesIO(wide_png(report, None, c))) for c in (None, (7.5, -7.5)))
+    assert plain.size == marked.size and plain.tobytes() != marked.tobytes()
+
+
+@pytest.mark.parametrize("away,home,want", [
+    ("-3", "+3", "Closing line: Team 1 -3. "), ("PK", "PK", "Closing line: pick'em. "),
+    ("OFF", "OFF", ""), ("+7.5", "-7", ""), ("", "", ""),
+])
+def test_closing_line_is_left_out_rather_than_guessed(away, home, want):
+    s = with_close(snapshot(), away, home)
+    report = project(s, "nba", "123", NOW)
+    assert game_picker.closing_text(report, game_picker.closing_spreads(s)) == want
+    s["pickcenter"] = []
+    assert game_picker.closing_spreads(s) is None

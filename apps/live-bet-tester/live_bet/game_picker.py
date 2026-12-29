@@ -37,7 +37,31 @@ class PollText:
     options: tuple[str, str]
 
 
-def halftime_poll_text(report):
+def closing_spreads(summary):
+    """DraftKings' pregame closing spread as (away, home), or None. ESPN keeps it beside the
+    live line for the whole game; only games in progress get here, so it can't still move."""
+    book = next(
+        (o for o in summary.get("pickcenter", []) if o.get("provider", {}).get("name") == "DraftKings"), {}
+    )
+    spread = book.get("pointSpread") or {}
+    lines = [str(((spread.get(k) or {}).get("close") or {}).get("line", "")) for k in ("away", "home")]
+    lines = ["0" if v.upper() in ("PK", "EVEN") else v for v in lines]
+    if not all(re.fullmatch(r"[+-]?\d+(?:\.\d+)?", v) for v in lines) or float(lines[0]) != -float(lines[1]):
+        return None
+    return float(lines[0]), float(lines[1])
+
+
+def closing_text(report, closing):
+    """'Closing line: Detroit Lions -7.5. ', the pregame favorite; empty when unknown."""
+    if not closing:
+        return ""
+    favorite = min(zip(closing, report.teams), key=lambda c: c[0])
+    line = f"{favorite[1].name} {favorite[0]:+g}" if favorite[0] else "pick'em"
+    book = "" if report.market_source.startswith("DraftKings") else " (DraftKings)"
+    return f"Closing line: {line}{book}. "
+
+
+def halftime_poll_text(report, closing=None):
     """Freeze the two prices from the very same projection used to render the photo."""
     if report.phase != "Halftime" or not report.market_stamp:
         return None
@@ -49,7 +73,7 @@ def halftime_poll_text(report):
     return PollText(
         f"{away.name} at {home.name} · Which full-game spread would you take at halftime?",
         f"Halftime: {away.abbr} {away.points}, {home.abbr} {home.points}. "
-        f"{report.market_source} · {report.market_stamp}. You can change your vote.",
+        f"{closing_text(report, closing)}{report.market_source} · {report.market_stamp}. You can change your vote.",
         (f"Option 1 - {away.name} {away.spread}", f"Option 2 - {home.name} {home.spread}"),
     )
 
@@ -220,4 +244,5 @@ def first_half_card(sport, event, cache_dir: Path):
     caption = f"{' at '.join(t.name for t in report.teams)} · {report.phase}\n" + " · ".join(
         f"{t.abbr} {t.points}" for t in report.teams
     )
-    return wide_png(report, baseline), caption, halftime_poll_text(report)
+    closing = closing_spreads(s)
+    return wide_png(report, baseline, closing), caption, halftime_poll_text(report, closing)

@@ -27,7 +27,7 @@ def comparison(value):
     return float(value)
 
 
-def wide_png(report, baseline=None):
+def wide_png(report, baseline=None, closing=None):
     teams = report.teams
     nba = report.sport == "nba"
     side_w, mid_x, mid_w, gap = 636, 684, 612, 24
@@ -90,8 +90,11 @@ def wide_png(report, baseline=None):
             44,
             "white",
             True,
-            limit=side_w - 32,
+            limit=side_w - (220 if closing else 32),
         )
+        if closing:
+            text(x + side_w - 20, 185, "CLOSING LINE", 19, "#deebf2", True, "rm")
+            text(x + side_w - 20, 248, f"{closing[i]:+g}" if closing[i] else "PK", 44, "white", True, "rm")
         detail = (
             "At the break only · not yet available"
             if report.phase != "Halftime"

@@ -38,6 +38,9 @@ first opened in Q3/Q4 still carries the halftime line. When DraftKings shows its
 live line as OFF on ESPN, the snapshot uses Bovada's live full-game spread/total
 for the same matchup instead, labeled **Bovada live** on the card and poll. A
 refresh that finds no line never replaces one already captured during that break.
+The card and poll also show the pregame **closing line** (DraftKings' closing
+spread, which ESPN keeps beside the live one), so a voter sees who was favored.
+It is left out when ESPN has no closing spread for the game.
 
 NBA side panels show starters and bench players with minutes, points, rebounds,
 assists, shooting splits, and turnovers. NBA season averages are through the
