@@ -12,6 +12,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 import archive_live as archive
+import daily
 import house_live as house
 import weekly
 from report_rows import Entry, Parsed
@@ -107,6 +108,31 @@ class DailyTests(unittest.TestCase):
             self.assertIsNone(archive.get(self.db, "signals_week"))
             with self.assertRaisesRegex(ValueError, "2026-W53 not posted"):
                 weekly.signals(self.db, "2026-W53", now=datetime(2026, 12, 31, 10, 30, tzinfo=eastern))
+
+    def test_new_year_house_index_not_started_is_partial_then_escalates(self):
+        archive.put(self.db, "feed_checked", archive.now())
+        archive.put(self.db, "house_checked", archive.now())
+
+        def snapshot(years, *_):
+            if 2027 in years:
+                raise ValueError("Could not read 2027FD.zip") from HTTPError("2027FD.zip", 404, "Not Found", {}, None)
+            return {URL: META}
+
+        def run_on(day):
+            class Day(datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return datetime(2027, 1, day, 10, 30, tzinfo=tz)
+            with patch.object(daily, "datetime", Day), patch.object(daily, "house_snapshot", snapshot), \
+                    patch.object(weekly, "rosters", return_value=1), patch.object(archive, "update", return_value={}), \
+                    patch.object(weekly, "signals", return_value={"status": "already compared"}), \
+                    patch.object(house, "process_pending", return_value=([], [], [])):
+                return daily.run(self.db, self.root, self.root)
+
+        report = run_on(1)
+        self.assertEqual((report["ok"], report["coverage"], report["errors"]), (True, "partial", {}))
+        self.assertEqual(self.db.execute("SELECT url,state FROM house_doc").fetchall(), [(URL, "pending")])
+        self.assertIn("house_index", run_on(8)["errors"])
 
     def test_ambiguous_and_nontrade_never_count(self):
         for asset, amount, action, expected in [

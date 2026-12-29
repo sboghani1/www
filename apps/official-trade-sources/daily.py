@@ -9,8 +9,9 @@ import sys
 import xml.etree.ElementTree as ET
 import zipfile
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.error import HTTPError
 from zoneinfo import ZoneInfo
 
 import archive_live as archive
@@ -22,6 +23,14 @@ from report_rows import Entry
 SCHEMA = """CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY,started TEXT,finished TEXT,
  ok INT,report TEXT);"""
 SOURCE_ERRORS = (OSError, ValueError, KeyError, sqlite3.Error, ET.ParseError, zipfile.BadZipFile)
+# The Clerk starts a year's index only with that year's first published filing.
+NEW_YEAR_GRACE = timedelta(days=7)
+
+
+def index_not_started(exc: ValueError, today) -> bool:
+    cause = exc.__cause__
+    unpublished = (isinstance(cause, HTTPError) and cause.code == 404) or str(exc).startswith("Unrecognized or empty")
+    return unpublished and today - today.replace(month=1, day=1) < NEW_YEAR_GRACE
 
 
 def lead_changes(db, after: int):
@@ -68,7 +77,13 @@ def run(db, state: Path, seed: Path) -> dict:
     except SOURCE_ERRORS as exc:
         errors["archive"] = str(exc)
     try:
-        records = house_snapshot([today.year - 1, today.year], "", False, True)
+        records = house_snapshot([today.year - 1], "", False, True)
+        try:
+            records.update(house_snapshot([today.year], "", False, True))
+        except ValueError as exc:
+            if not index_not_started(exc, today):
+                raise
+            report["awaiting_house_index"] = today.year
         if not archive.get(db, "feed_checked") and not archive.get(db, "house_checked"):
             raise ValueError("Cannot reconcile the migration without its historical feed baseline")
         house.discover(db, state / "congress-house-filings.sqlite", records, started)
@@ -93,6 +108,7 @@ def run(db, state: Path, seed: Path) -> dict:
     report["pending_originals"] = db.execute("SELECT count(*) FROM house_doc WHERE state='pending'").fetchone()[0]
     report["ok"] = not errors
     awaiting = report.get("weekly", {}).get("status") == weekly.AWAITING
+    awaiting = awaiting or "awaiting_house_index" in report
     report["coverage"] = "partial" if errors or report["pending_originals"] or awaiting else "checked"
     with db:
         db.execute("INSERT INTO runs(started,finished,ok,report) VALUES(?,?,?,?)",
