@@ -438,14 +438,17 @@ def test_a_lasting_block_is_deferred_while_a_later_run_can_still_get_the_show(
 
     show_day = date(2026, 12, 28)
     monkeypatch.setattr(nba_channel, "download_audio", blocked)
-    # the 2 and 8 AM runs: the noon run can still bring today's show in
+    # the 2 and 8 AM runs: later runs can still bring today's show in
     assert status_at(2, 35, show_day) == "deferred"
     assert status_at(8, 35, show_day) == "deferred"
+    # a show posted mid-morning is first tried at noon; the 4 and 7 PM runs
+    # can still bring it in, so a block on the noon or 4 PM run waits too
+    assert status_at(12, 35, show_day) == "deferred"
+    assert status_at(16, 35, show_day) == "deferred"
     # tomorrow's show, blocked tonight: tomorrow's runs still come first
     assert status_at(19, 35, date(2026, 12, 29)) == "deferred"
-    # the noon run and later: no run left that can still help
-    assert status_at(12, 35, show_day) == "failed"
-    assert status_at(16, 35, show_day) == "failed"
+    # the show day's last run, or an older slate: no run left that can help
+    assert status_at(19, 35, show_day) == "failed"
     assert status_at(2, 35, date(2026, 12, 27)) == "failed"
     # a deferred video stays pending without spending an attempt
     runner = _runner(tmp_path, [])
@@ -462,6 +465,25 @@ def test_a_lasting_block_is_deferred_while_a_later_run_can_still_get_the_show(
             nba_channel.Runner, "run", lambda self, *args, s=status: [{"status": s}]
         )
         assert nba_channel.main(["--state", str(tmp_path / "s.json"), "run"]) == code
+
+
+def test_the_defer_hour_is_the_timers_last_run_of_the_day() -> None:
+    """A lasting block fails the run only on the slate day's last timer run,
+    so the defer hour follows the timer's schedule."""
+    import re
+    from pathlib import Path
+
+    from nfl_audio_parser import nba_channel
+
+    timer = (
+        Path(__file__).resolve().parents[2]
+        / "decision-helper-bot/deploy/nba-channel-intake.timer"
+    ).read_text(encoding="utf-8")
+    hours = re.search(r"^OnCalendar=\S+ ([\d,]+):00:00", timer, re.MULTILINE)
+    assert hours, "timer OnCalendar not found"
+    assert nba_channel.BLOCK_DEFER_UNTIL_HOUR == max(
+        int(hour) for hour in hours.group(1).split(",")
+    )
 
 
 MEDIA_REFUSED = (

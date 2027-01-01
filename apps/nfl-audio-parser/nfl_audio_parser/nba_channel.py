@@ -89,10 +89,13 @@ BOT_CHECK_BUDGET = 2400  # seconds of waiting per run, across all videos
 # A block that outlasts the run fails it only once no later run can still
 # bring the show in. Overnight the block has usually lifted by the noon run
 # (2026-12-19 to 12-28: the 2 and 8 AM runs failed most days and the noon
-# run got the show), so until noon on the show's own day a lasting block is
-# "deferred": the video stays pending, the run exits 0, and the noon or a
-# later run that is still blocked fails as before.
-BLOCK_DEFER_UNTIL_HOUR = 12  # ET, on the show's slate date
+# run got the show), but a show posted mid-morning is first tried at noon,
+# and the 4 and 7 PM runs can still bring it in (2027-01-01: posted just
+# after the 8 AM run, blocked through the noon run). So until the show day's
+# last timer run (deploy/nba-channel-intake.timer) a lasting block is
+# "deferred": the video stays pending, the run exits 0, and that last run,
+# or any run for an older slate, fails when it is still blocked.
+BLOCK_DEFER_UNTIL_HOUR = 19  # ET on the show's slate date: the timer's last run
 # yt-dlp's command line retries a stalled or dropped audio download 10 times,
 # but called from Python it retries none (``retries`` unset means 0), so one
 # 20 s read timeout failed the video (2026-12-23). A retry asks the same stream

@@ -253,9 +253,10 @@ Each run:
    copies the forwarder's local Cloudflare WARP proxy (`PINNACLE_PROXY`) into
    `~/.config/nfl-audio-parser/env`. When YouTube refuses that address too,
    the run waits it out for up to 40 minutes, then leaves the show to the
-   next timer run. Until noon ET on the show's slate date that run still
-   exits 0 (the show is `deferred`: overnight blocks have usually lifted by
-   the noon run); from noon on, a show still blocked fails the run.
+   next timer run. Until the show day's last timer run (7 PM ET) that run
+   still exits 0 (the show is `deferred`: a block has usually lifted by a
+   later run that day); on that last run, or for an older slate, a show
+   still blocked fails the run.
    Audio shorter than 95% of the video's
    reported length fails and is retried on a later run: a show fetched
    minutes after upload once came back cut to its last three minutes while
