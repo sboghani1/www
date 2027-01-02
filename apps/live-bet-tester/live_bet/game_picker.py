@@ -16,6 +16,7 @@ from .season import season_rows, write_json
 from .wide_card import wide_png
 
 log = logging.getLogger(__name__)
+EMOJI = {"nfl": "🏈", "nba": "🏀"}
 FEED_ERRORS = (OSError, ValueError, IndexError, KeyError)
 BOVADA = "https://www.bovada.lv/services/sports/event/v2/events/A/description/"
 # The league path is often empty on Bovada's CDN; the sport feed carries every league.
@@ -32,6 +33,8 @@ class Game:
 
 @dataclass(frozen=True)
 class PollText:
+    """The group sees the question and options; the description stays with the saved draft."""
+
     question: str
     description: str
     options: tuple[str, str]
@@ -70,11 +73,13 @@ def halftime_poll_text(report, closing=None):
     a, h = (re.fullmatch(pattern, t.spread) for t in (away, home))
     if not a or not h or float(a[1]) != -float(h[1]) or min(abs(int(a[2])), abs(int(h[2]))) < 100:
         return None
+    favorite, line = min(((away, float(a[1])), (home, float(h[1]))), key=lambda side: side[1])
     return PollText(
-        f"{away.name} at {home.name} · Which full-game spread would you take at halftime?",
+        f"{EMOJI[report.sport]} Halftime: {away.short} {away.points}, {home.short} {home.points} · "
+        + (f"{favorite.short} {line:+g} live" if line else "pick'em live"),
         f"Halftime: {away.abbr} {away.points}, {home.abbr} {home.points}. "
-        f"{closing_text(report, closing)}{report.market_source} · {report.market_stamp}. You can change your vote.",
-        (f"Option 1 - {away.name} {away.spread}", f"Option 2 - {home.name} {home.spread}"),
+        f"{closing_text(report, closing)}{report.market_source} · {report.market_stamp}.",
+        (f"{away.short} {away.spread}", f"{home.short} {home.spread}"),
     )
 
 

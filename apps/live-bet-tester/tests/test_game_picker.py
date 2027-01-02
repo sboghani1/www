@@ -171,11 +171,11 @@ def test_halftime_capture_survives_late_request_and_rejects_final(tmp_path, monk
     monkeypatch.setattr(game_picker, "season_rows", lambda *a: [])
     photo, caption, poll = game_picker.first_half_card("nba", "123", tmp_path)
     assert "Halftime" in caption and Image.open(BytesIO(photo)).format == "PNG"
-    assert poll.options == ("Option 1 - Team 1 +2.5 (-110)", "Option 2 - Team 2 -2.5 (-110)")
+    assert poll.options == ("Team 1 +2.5 (-110)", "Team 2 -2.5 (-110)")
     path = tmp_path / "nba-123-half.json"
     saved = json.loads(path.read_text())
     assert poll.description == (
-        f"Halftime: T1 2, T2 3. DraftKings via ESPN · {saved['market_stamp']}. You can change your vote."
+        f"Halftime: T1 2, T2 3. DraftKings via ESPN · {saved['market_stamp']}."
     )
     s["header"]["competitions"][0]["status"] = status(5)
     s["boxscore"] = {}
@@ -458,10 +458,10 @@ def test_dk_off_at_halftime_falls_back_to_labelled_bovada_live_line(tmp_path, mo
     monkeypatch.setattr(game_picker, "season_rows", lambda *a: [])
     monkeypatch.setattr(game_picker, "get_json", lambda *a, **kw: bovada_feed())
     _, _, poll = game_picker.first_half_card("nba", "123", tmp_path)
-    assert poll.options == ("Option 1 - Team 1 +3.5 (-115)", "Option 2 - Team 2 -3.5 (-105)")
+    assert poll.options == ("Team 1 +3.5 (-115)", "Team 2 -3.5 (-105)")
     saved = json.loads((tmp_path / "nba-123-half.json").read_text())
     assert saved["market_source"] == "Bovada live" and saved["total"].startswith("210.5")
-    assert poll.description == f"Halftime: T1 2, T2 3. Bovada live · {saved['market_stamp']}. You can change your vote."
+    assert poll.description == f"Halftime: T1 2, T2 3. Bovada live · {saved['market_stamp']}."
     # A Bovada game that does not match both teams is never used.
     feed = bovada_feed()
     feed[0]["events"][0]["competitors"][1]["name"] = "Other Team"
@@ -521,7 +521,7 @@ def test_poll_and_card_name_the_pregame_favorite(tmp_path, monkeypatch):
     monkeypatch.setattr(game_picker, "wide_png", lambda *a: drawn.append(a) or b"png")
     _, _, poll = game_picker.first_half_card("nba", "123", tmp_path)
     assert poll.description.startswith("Halftime: T1 2, T2 3. Closing line: Team 2 -7.5. DraftKings via ESPN · ")
-    assert poll.options == ("Option 1 - Team 1 +2.5 (-110)", "Option 2 - Team 2 -2.5 (-110)")
+    assert poll.options == ("Team 1 +2.5 (-110)", "Team 2 -2.5 (-110)")
     assert drawn[0][2] == (7.5, -7.5)  # the close, never the live or opening line
 
     report = project(s, "nba", "123", NOW)
@@ -542,3 +542,23 @@ def test_closing_line_is_left_out_rather_than_guessed(away, home, want):
     assert game_picker.closing_text(report, game_picker.closing_spreads(s)) == want
     s["pickcenter"] = []
     assert game_picker.closing_spreads(s) is None
+
+
+def test_poll_is_one_line_with_short_names(tmp_path, monkeypatch):
+    s = snapshot()
+    for c, nick in zip(s["header"]["competitions"][0]["competitors"], ("Ravens", "Bengals")):
+        c["team"]["name"] = nick
+    report = project(s, "nba", "123", NOW)
+    away, home = report.teams
+    poll = game_picker.halftime_poll_text(report)
+    score = f"{away.nick} {away.points}, {home.nick} {home.points}"
+    assert poll.question == f"🏀 Halftime: {score} · {home.nick} -2.5 live"
+    assert poll.options == (f"{away.nick} +2.5 (-110)", f"{home.nick} -2.5 (-110)")
+    report.sport = "nfl"
+    away.spread, home.spread = "-3 (-110)", "+3 (-110)"
+    assert game_picker.halftime_poll_text(report).question == f"🏈 Halftime: {score} · {away.nick} -3 live"
+    away.spread, home.spread = "+0 (-105)", "-0 (-115)"
+    assert game_picker.halftime_poll_text(report).question == f"🏈 Halftime: {score} · pick'em live"
+    # A snapshot frozen before short names were kept still makes a poll, with the full names.
+    away.nick = home.nick = ""
+    assert game_picker.halftime_poll_text(report).options == ("Team 1 +0 (-105)", "Team 2 -0 (-115)")

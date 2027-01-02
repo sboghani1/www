@@ -113,7 +113,7 @@ async def post_native_poll(store, bot, owner, target, game, digest, media, quest
     poll = msg.poll
     if (msg.chat.id != target or not poll or poll.is_anonymous or poll.allows_multiple_answers
             or not poll.allows_revoting or poll.media is None or [o.text for o in poll.options] != options
-            or poll.question != question or poll.description != description):
+            or poll.question != question or (poll.description or None) != description):
         raise ValueError("Unexpected native poll receipt; check the chat, do not resend.")
     store.confirm_native_poll(bot.id, target, game, msg.message_id, poll.id)
     return msg.message_id
@@ -280,7 +280,7 @@ def configured_app(store, send_practice=None, refresh_group=None):
         target, title = draft["chat"], draft["title"]
         options = json.loads(draft["options"])
         preview = (f"Review native photo poll → {title}\n\n{draft['question']}\n\n"
-                   f"{options[0]}\n{options[1]}\n\n{draft['description']}")
+                   f"{options[0]}\n{options[1]}\n\nNot in the poll: {draft['description']}")
         if action == "review":
             try:
                 eligible = await private_group(bot, target, store, user, expected_title=title)
@@ -309,7 +309,7 @@ def configured_app(store, send_practice=None, refresh_group=None):
         try:
             message_id = await post_native_poll(
                 store, bot, user, target, draft["game"], draft["digest"], InputMediaPhoto(q.message.photo[-1].file_id),
-                draft["question"], draft["description"], options, expected_title=title)
+                draft["question"], None, options, expected_title=title)
         except ValueError as exc:
             result = str(exc)
         except TelegramError:

@@ -104,7 +104,7 @@ def test_picker_reviews_same_photo_before_native_poll_and_never_retries(tmp_path
     poll = PollText(
         "Which full-game spread?",
         "Captured at halftime. Votes visible; practice only.",
-        ("Option 1 - Away +3 (-110)", "Option 2 - Home -3 (-115)"),
+        ("Away +3 (-110)", "Home -3 (-115)"),
     )
     store.save_picker_poll(3, 7, 9, -20, "nba:123", "digest", "My original card", poll)
     store.db.close()
@@ -116,7 +116,7 @@ def test_picker_reviews_same_photo_before_native_poll_and_never_retries(tmp_path
         allows_revoting=True,
         media=object(),
         question=poll.question,
-        description=poll.description,
+        description=None,
         options=[NS(text=o) for o in poll.options],
     )
     group = NS(
@@ -193,7 +193,7 @@ def test_picker_reviews_same_photo_before_native_poll_and_never_retries(tmp_path
         list(poll.options),
         "exact-dm-photo",
     )
-    assert params["question"] == poll.question and params["description"] == poll.description
+    assert params["question"] == poll.question and params["description"] is None
     assert not params["is_anonymous"] and params["allows_revoting"]
     row = store.db.execute("SELECT poll_id,message,digest FROM native_practice_polls").fetchone()
     assert tuple(row) == ((None, None, "digest") if timeout else ("native", 42, "digest"))

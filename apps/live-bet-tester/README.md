@@ -36,9 +36,9 @@ The card itself is on demand. While games are in progress, the running bot also
 freezes every game's halftime snapshot once a minute during the break, so a card
 first opened in Q3/Q4 still carries the halftime line. When DraftKings shows its
 live line as OFF on ESPN, the snapshot uses Bovada's live full-game spread/total
-for the same matchup instead, labeled **Bovada live** on the card and poll. A
+for the same matchup instead, labeled **Bovada live** on the card. A
 refresh that finds no line never replaces one already captured during that break.
-The card and poll also show the pregame **closing line** (DraftKings' closing
+The card also shows the pregame **closing line** (DraftKings' closing
 spread, which ESPN keeps beside the live one), so a voter sees who was favored.
 It is left out when ESPN has no closing spread for the game.
 
@@ -49,7 +49,7 @@ First-half averages have no rank or sample-size suffix. **Full game rank**
 compares all 30 teams on season shooting percentage (FG, 3PT, 2PT, FT) or
 fewest team turnovers per game. Ties share a rank; no rank is shown if league
 coverage is incomplete. League totals/ranks are cached per season and cutoff.
-Picker cards and generated poll descriptions show capture times in US Eastern
+Picker cards and saved poll descriptions show capture times in US Eastern
 time (EST/EDT); already issued photos and poll drafts stay frozen.
 Cold loads may take longer; compact historical facts
 are reused on subsequent cards. NFL side panels show first-half drives and
@@ -262,8 +262,12 @@ most once per group, including uncertain attempts.
 ### Native Telegram polls and raw answers
 
 On a **new game-picker card in the owner's DM**, tap **Send to [group]**
-to review the exact question, two options (teams, full-game spreads and
-American prices) and description **on the same photo**. Tap **Confirm send**
+to review the exact question and two options (teams, full-game spreads and
+American prices) **on the same photo**. The question is one line, such as
+"🏈 Halftime: Ravens 17, Bengals 17 · Bengals -6 live", and the poll carries no
+other text: the closing line, the book and the capture time are on the photo and
+stay with the saved draft, which the review shows as **Not in the poll**. Tap
+**Confirm send**
 to post one official Telegram photo poll to the discussion group, or **Cancel**
 to return to the card. Captured prices and photo are frozen at card generation:
 they are not re-fetched on confirmation. Both spreads must be verified at

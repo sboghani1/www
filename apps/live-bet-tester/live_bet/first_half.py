@@ -64,10 +64,15 @@ class Side:
     bench: list = field(default_factory=list)
     possessions: list = field(default_factory=list)
     spread: str = UNAVAILABLE
+    nick: str = ""  # "Ravens"; empty in a snapshot saved before it was kept
 
     @property
     def points(self):
         return self.q1 + (self.q2 or 0)
+
+    @property
+    def short(self):
+        return self.nick or self.name
 
 
 @dataclass
@@ -408,6 +413,7 @@ def project(summary, sport, event, observed: datetime, *, fetch_nfl=None):
                 "#" + color if re.fullmatch(r"[0-9A-Fa-f]{6}", color) else ("#095992", "#872d43")[n],
                 quarter(c, 0),
                 quarter(c, 1) if p >= 2 else None,
+                nick=tm.get("name", ""),
             )
         )
     report = Report(sport, event, phase, teams)
